@@ -71,10 +71,7 @@ def citation_precision_recall(
     prec_sum = 0.0
     rec_sum = 0.0
     for cited, required in zip(cited_sets, required_sets, strict=True):
-        if not cited:
-            prec = 0.0
-        else:
-            prec = len(cited & required) / len(cited)
+        prec = 0.0 if not cited else len(cited & required) / len(cited)
         rec = (len(cited & required) / len(required)) if required else 1.0
         prec_sum += prec
         rec_sum += rec

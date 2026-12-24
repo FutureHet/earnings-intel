@@ -28,9 +28,9 @@ def select_notable_changes(
     for key, mv in metrics.metrics.items():
         if mv.value is None:
             continue
-        if key.endswith("_yoy") and abs(mv.value) >= growth_threshold:
-            notable.append(key)
-        elif key.endswith("_yoy_bps") and abs(mv.value) >= margin_bps_threshold:
+        if (key.endswith("_yoy") and abs(mv.value) >= growth_threshold) or (
+            key.endswith("_yoy_bps") and abs(mv.value) >= margin_bps_threshold
+        ):
             notable.append(key)
     if not notable:
         # Always prioritize headline income/cash flow metrics when movements are muted.
