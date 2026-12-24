@@ -288,9 +288,11 @@ def _safe_ratio(
         return _null_metric(unit, period, "MISSING_COMPONENT")
     if den.value == 0:
         return _null_metric(unit, period, "ZERO_DENOMINATOR")
-    filed = max(d for d in (num.filed_date, den.filed_date) if d is not None) if (
-        num.filed_date or den.filed_date
-    ) else None
+    filed = (
+        max(d for d in (num.filed_date, den.filed_date) if d is not None)
+        if (num.filed_date or den.filed_date)
+        else None
+    )
     return MetricValue(
         value=round(num.value / den.value, 6),
         unit=unit,

@@ -230,9 +230,7 @@ def hybrid_search_memory(
         lex_vals = bm25_scores(query, [c.content for c in eligible])
         lex_scored = [(eligible[i].chunk_id, lex_vals[i]) for i in range(len(eligible))]
         lex_scored.sort(key=lambda pair: (-pair[1], pair[0]))
-        top_lex = [(cid, sc) for cid, sc in lex_scored if sc > 0][
-            : config.candidates_per_stage
-        ]
+        top_lex = [(cid, sc) for cid, sc in lex_scored if sc > 0][: config.candidates_per_stage]
         ranked_lists.append([cid for cid, _ in top_lex])
         for cid, sc in top_lex:
             stage_scores.setdefault(cid, sc)

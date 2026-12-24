@@ -56,8 +56,7 @@ def test_rrf_and_period_filter_isolation() -> None:
     embedder = HashStubEmbedder(dim=64)
     reranker = LexicalOverlapReranker()
     html = (
-        "<h2>Item 2. Management's Discussion and Analysis</h2>"
-        "<p>Cloud revenue grew strongly.</p>"
+        "<h2>Item 2. Management's Discussion and Analysis</h2><p>Cloud revenue grew strongly.</p>"
     )
     sec = extract_sections(html, "10-Q")[0]
     q2_24 = chunk_section_blocks(
