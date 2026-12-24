@@ -1,0 +1,28 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lint-and-test:
+    runs-on: ubuntu-latest
+    env:
+      USE_STUB_MODELS: "true"
+      LLM_PROVIDER: "fake"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v4
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: uv sync --extra dev
+      - name: Ruff lint
+        run: uv run ruff check src tests eval
+      - name: Ruff format check
+        run: uv run ruff format --check src tests eval
+      - name: Mypy strict type check
+        run: uv run mypy src
+      - name: Pytest unit suite
+        run: uv run pytest --cov=earnings_intel --cov-report=term-missing -m "not live_sec and not integration"

@@ -1,0 +1,88 @@
+# Ordered us-gaap tag fallback mappings per canonical financial metric.
+# type: duration (income / cash flow) | instant (balance sheet)
+# flow_kind: flow (income) | ytd_cashflow (cash flow statements on 10-Q) | point (balance sheet)
+metrics:
+  revenue:
+    unit: USD
+    type: duration
+    flow_kind: flow
+    tags:
+      - Revenues
+      - RevenueFromContractWithCustomerExcludingAssessedTax
+      - RevenueFromContractWithCustomerIncludingAssessedTax
+      - SalesRevenueNet
+      - SalesRevenueGoodsNet
+      - InterestAndDividendIncomeOperating
+
+  gross_profit:
+    unit: USD
+    type: duration
+    flow_kind: flow
+    tags:
+      - GrossProfit
+
+  operating_income:
+    unit: USD
+    type: duration
+    flow_kind: flow
+    tags:
+      - OperatingIncomeLoss
+      - IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest
+
+  net_income:
+    unit: USD
+    type: duration
+    flow_kind: flow
+    tags:
+      - NetIncomeLoss
+      - ProfitLoss
+      - NetIncomeLossAvailableToCommonStockholdersBasic
+
+  diluted_eps:
+    unit: USD/shares
+    type: duration
+    flow_kind: flow
+    tags:
+      - EarningsPerShareDiluted
+
+  operating_cash_flow:
+    unit: USD
+    type: duration
+    flow_kind: ytd_cashflow
+    tags:
+      - NetCashProvidedByUsedInOperatingActivities
+      - NetCashProvidedByUsedInOperatingActivitiesContinuingOperations
+
+  capex:
+    unit: USD
+    type: duration
+    flow_kind: ytd_cashflow
+    tags:
+      - PaymentsToAcquirePropertyPlantAndEquipment
+      - PaymentsToAcquireProductiveAssets
+
+  cash:
+    unit: USD
+    type: instant
+    flow_kind: point
+    tags:
+      - CashAndCashEquivalentsAtCarryingValue
+      - CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents
+
+  long_term_debt:
+    unit: USD
+    type: instant
+    flow_kind: point
+    tags:
+      - LongTermDebt
+      - LongTermDebtNoncurrent
+      - LongTermDebtAndCapitalLeaseObligations
+
+  short_term_debt:
+    unit: USD
+    type: instant
+    flow_kind: point
+    tags:
+      - DebtCurrent
+      - LongTermDebtCurrent
+      - ShortTermBorrowings

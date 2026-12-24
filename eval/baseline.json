@@ -1,0 +1,11 @@
+{
+  "status": "awaiting_human_verified_eval",
+  "max_allowed_drop": 0.02,
+  "metrics": {
+    "numeric_accuracy": null,
+    "recall_at_k": null,
+    "mrr": null,
+    "validator_catch_rate": 1.0
+  },
+  "note": "Replace null baselines only after running make eval against >=100 human_verified=true golden items."
+}

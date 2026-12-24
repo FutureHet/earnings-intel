@@ -1,0 +1,37 @@
+# Default 10-company seed list spanning Dec and non-Dec fiscal years
+# plus banks/financials (where gross profit / capex tags may legitimately be null).
+tickers:
+  - symbol: AAPL
+    fiscal_year_end_month: 9
+    sector: technology
+  - symbol: MSFT
+    fiscal_year_end_month: 6
+    sector: technology
+  - symbol: NVDA
+    fiscal_year_end_month: 1
+    sector: semiconductors
+  - symbol: WMT
+    fiscal_year_end_month: 1
+    sector: retail
+  - symbol: COST
+    fiscal_year_end_month: 8
+    sector: retail
+  - symbol: AMZN
+    fiscal_year_end_month: 12
+    sector: consumer_cloud
+  - symbol: GOOGL
+    fiscal_year_end_month: 12
+    sector: technology
+  - symbol: META
+    fiscal_year_end_month: 12
+    sector: technology
+  - symbol: JNJ
+    fiscal_year_end_month: 12
+    sector: healthcare
+  - symbol: JPM
+    fiscal_year_end_month: 12
+    sector: financials
+forms:
+  - "10-K"
+  - "10-Q"
+max_filings_per_company: 8

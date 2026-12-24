@@ -1,0 +1,71 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "earnings-intel"
+version = "0.1.0"
+description = "Point-in-time SEC filing intelligence with deterministic XBRL metrics, hybrid RAG, and regression-gated evaluation."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "pydantic>=2.9.0",
+    "pydantic-settings>=2.6.0",
+    "sqlalchemy>=2.0.36",
+    "alembic>=1.14.0",
+    "psycopg[binary]>=3.2.3",
+    "pgvector>=0.3.6",
+    "httpx>=0.27.2",
+    "selectolax>=0.3.26",
+    "beautifulsoup4>=4.12.3",
+    "pyyaml>=6.0.2",
+    "numpy>=1.26.4",
+]
+
+[project.optional-dependencies]
+ml = [
+    "sentence-transformers>=3.3.0",
+    "torch>=2.3.0",
+]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-cov>=6.0.0",
+    "pytest-asyncio>=0.24.0",
+    "ruff>=0.8.0",
+    "mypy>=1.13.0",
+    "types-PyYAML>=6.0.12",
+    "pre-commit>=4.0.0",
+]
+
+[project.scripts]
+earnings-intel = "earnings_intel.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/earnings_intel"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests", "eval"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+ignore = ["B008"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+ignore_missing_imports = true
+warn_unused_ignores = true
+mypy_path = "src"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q --strict-markers"
+markers = [
+    "integration: requires Postgres/pgvector or Docker",
+    "live_sec: hits live SEC EDGAR API (never run in CI)",
+]
