@@ -34,7 +34,7 @@ _BANNED_ADVICE_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Ignore standalone fiscal years like 2024, 2025, 2026 and common small filing references (e.g. 10-K)
+# Ignore standalone fiscal years (1990-2040) and small filing references (e.g. 10-K)
 _IGNORE_YEAR_RANGE = range(1990, 2041)
 
 
@@ -69,7 +69,12 @@ def extract_numbers(text: str) -> list[tuple[str, float]]:
         except ValueError:
             continue
         # Skip plain 4-digit calendar/fiscal years without units or decimals
-        if suffix == "" and "." not in raw_num and num.is_integer() and int(num) in _IGNORE_YEAR_RANGE:
+        if (
+            suffix == ""
+            and "." not in raw_num
+            and num.is_integer()
+            and int(num) in _IGNORE_YEAR_RANGE
+        ):
             continue
         # Skip Q1/Q2/Q3/Q4 & 10-K/10-Q fragments already excluded by lookbehind/lookahead
         scaled = num * _SCALE_FACTORS.get(suffix, 1.0)

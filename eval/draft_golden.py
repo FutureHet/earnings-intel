@@ -43,7 +43,10 @@ def main() -> None:
             {
                 "status": "ready",
                 "output": str(args.out),
-                "note": "Populate from live XBRL ingest, verify each row, then set human_verified=true.",
+                "note": (
+                    "Populate from live XBRL ingest, verify each row, "
+                    "then set human_verified=true."
+                ),
             }
         )
     )

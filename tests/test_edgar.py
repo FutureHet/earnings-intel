@@ -37,7 +37,9 @@ def test_edgar_adapter_retries_on_429(tmp_path: Path) -> None:
             attempts += 1
             if attempts == 1:
                 return httpx.Response(429, request=httpx.Request("GET", url))
-            body = json.dumps({"0": {"cik_str": 320193, "ticker": "AAPL", "title": "Apple Inc."}}).encode()
+            body = json.dumps(
+                {"0": {"cik_str": 320193, "ticker": "AAPL", "title": "Apple Inc."}}
+            ).encode()
             return httpx.Response(200, content=body, request=httpx.Request("GET", url))
 
     adapter = EdgarAdapter(
@@ -57,7 +59,11 @@ def test_edgar_adapter_offline_and_cached(tmp_path: Path) -> None:
         "filings": {
             "recent": {
                 "form": ["8-K", "10-Q", "10-K"],
-                "accessionNumber": ["0000320193-24-000001", "0000320193-24-000002", "0000320193-24-000003"],
+                "accessionNumber": [
+                    "0000320193-24-000001",
+                    "0000320193-24-000002",
+                    "0000320193-24-000003",
+                ],
                 "filingDate": ["2024-01-15", "2024-05-03", "2024-11-01"],
                 "reportDate": ["2024-01-15", "2024-03-30", "2024-09-28"],
                 "primaryDocument": ["f8k.htm", "aapl-20240330.htm", "aapl-20240928.htm"],
@@ -67,7 +73,9 @@ def test_edgar_adapter_offline_and_cached(tmp_path: Path) -> None:
     transport = _MockTransport(
         {
             "https://www.sec.gov/files/company_tickers.json": json.dumps(tickers_payload).encode(),
-            "https://data.sec.gov/submissions/CIK0000320193.json": json.dumps(submissions_payload).encode(),
+            "https://data.sec.gov/submissions/CIK0000320193.json": json.dumps(
+                submissions_payload
+            ).encode(),
         }
     )
     adapter = EdgarAdapter(

@@ -31,7 +31,7 @@ def build_report_user_prompt(
         f"COMPANY: {metrics.ticker} (CIK {metrics.cik})",
         f"PERIOD: {metrics.period_label}",
         "",
-        "METRICS (exact computed values from SEC XBRL — do not invent new numbers):",
+        "METRICS (exact computed values from SEC XBRL - do not invent new numbers):",
     ]
     ordered_keys = notable_keys + [k for k in metrics.metrics if k not in notable_keys]
     for key in ordered_keys:

@@ -102,10 +102,19 @@ def test_generate_report_grounded_and_flags_bad_number() -> None:
 
 
 def test_ablation_mode_names() -> None:
-    assert RetrievalConfig(use_dense=True, use_lexical=False, use_rerank=False).mode_name == "dense-only"
-    assert RetrievalConfig(use_dense=False, use_lexical=True, use_rerank=False).mode_name == "lexical-only"
+    assert (
+        RetrievalConfig(use_dense=True, use_lexical=False, use_rerank=False).mode_name
+        == "dense-only"
+    )
+    assert (
+        RetrievalConfig(use_dense=False, use_lexical=True, use_rerank=False).mode_name
+        == "lexical-only"
+    )
     assert RetrievalConfig(use_dense=True, use_lexical=True, use_rerank=False).mode_name == "hybrid"
-    assert RetrievalConfig(use_dense=True, use_lexical=True, use_rerank=True).mode_name == "hybrid+rerank"
+    assert (
+        RetrievalConfig(use_dense=True, use_lexical=True, use_rerank=True).mode_name
+        == "hybrid+rerank"
+    )
 
 
 def test_eval_metrics_and_regression_gate(tmp_path: Path) -> None:
@@ -114,12 +123,17 @@ def test_eval_metrics_and_regression_gate(tmp_path: Path) -> None:
     assert mean_reciprocal_rank([["x", "a"], ["a"]], [{"a"}, {"a"}]) == 0.75
     prec, rec = citation_precision_recall([{"c1", "c2"}], [{"c1"}])
     assert prec == 0.5 and rec == 1.0
-    assert rule_based_claim_faithfulness("cloud revenue grew strongly", ["cloud revenue grew 15%"]) is True
+    assert (
+        rule_based_claim_faithfulness("cloud revenue grew strongly", ["cloud revenue grew 15%"])
+        is True
+    )
 
     # Golden loader ignores human_verified: false items by default
     gfile = tmp_path / "sample.jsonl"
     gfile.write_text(
-        json.dumps({"id": "1", "human_verified": False}) + "\n" + json.dumps({"id": "2", "human_verified": True}),
+        json.dumps({"id": "1", "human_verified": False})
+        + "\n"
+        + json.dumps({"id": "2", "human_verified": True}),
         encoding="utf-8",
     )
     assert len(load_golden_items(tmp_path, verified_only=True)) == 1

@@ -85,7 +85,7 @@ class EdgarAdapter:
     ) -> None:
         if not user_agent or "@" not in user_agent:
             logger.warning(
-                "SEC_USER_AGENT should follow 'Name email@domain.com' for SEC fair-access compliance"
+                "SEC_USER_AGENT should follow 'Name email@domain.com' for SEC fair-access"
             )
         self._user_agent = user_agent
         self._cache_dir = Path(cache_dir)

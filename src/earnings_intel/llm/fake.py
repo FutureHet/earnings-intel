@@ -65,7 +65,9 @@ class FakeLLM:
         if risk_citation:
             risks.append(
                 {
-                    "claim": "Key disclosed operational and macro risks remain noted in the filing.",
+                    "claim": (
+                        "Key disclosed operational and macro risks remain noted in the filing."
+                    ),
                     "citations": risk_citation,
                 }
             )

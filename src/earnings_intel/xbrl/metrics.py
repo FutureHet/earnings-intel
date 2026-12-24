@@ -278,7 +278,12 @@ def _extract_base_metric(
     return _null_metric(mapping.unit, period_label, "MISSING_TAG")
 
 
-def _safe_ratio(num: MetricValue, den: MetricValue, period: str, unit: str = "ratio") -> MetricValue:
+def _safe_ratio(
+    num: MetricValue,
+    den: MetricValue,
+    period: str,
+    unit: str = "ratio",
+) -> MetricValue:
     if num.value is None or den.value is None:
         return _null_metric(unit, period, "MISSING_COMPONENT")
     if den.value == 0:
@@ -392,7 +397,9 @@ def _compute_ttm(
         parts.append(_extract_base_metric(by_tag, mappings[metric_name], cur_fy, cur_fp))
         cur_fy, cur_fp = previous_quarter(cur_fy, cur_fp)
     if any(p.value is None for p in parts):
-        return _null_metric(mappings[metric_name].unit, period_label, "INSUFFICIENT_QUARTERS_FOR_TTM")
+        return _null_metric(
+            mappings[metric_name].unit, period_label, "INSUFFICIENT_QUARTERS_FOR_TTM"
+        )
     total = sum(p.value for p in parts if p.value is not None)
     filed = max(p.filed_date for p in parts if p.filed_date is not None)
     return MetricValue(
@@ -451,7 +458,9 @@ def compute_period_metrics(
             metrics_out[f"{name}_qoq"] = _safe_growth(current[name], prior_q[name], period_label)
     else:
         for name in growth_targets:
-            metrics_out[f"{name}_qoq"] = _null_metric("ratio", period_label, "NOT_APPLICABLE_FOR_FY")
+            metrics_out[f"{name}_qoq"] = _null_metric(
+                "ratio", period_label, "NOT_APPLICABLE_FOR_FY"
+            )
 
     # Margin changes in basis points (YoY)
     for m_name in ("gross_margin", "operating_margin", "net_margin"):

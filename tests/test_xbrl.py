@@ -1,4 +1,4 @@
-"""Unit tests for XBRL normalization, restatements, Q4/cash-flow derivation, and 5 synthetic companies."""
+"""Unit tests for XBRL normalization, restatements, derivations, and 5 synthetic companies."""
 
 from __future__ import annotations
 
@@ -102,12 +102,30 @@ def test_five_company_synthetic_coverage_q4_cashflow_ttm_and_yoy() -> None:
 
     # 2. Jun FY with TTM revenue, margins, and YoY growth
     jun_facts = [
-        _make_fact("0000000102", "Revenues", 50.0, date(2023, 7, 1), date(2023, 9, 30), 2024, "Q1", date(2023, 10, 25)),
-        _make_fact("0000000102", "Revenues", 55.0, date(2023, 10, 1), date(2023, 12, 31), 2024, "Q2", date(2024, 1, 25)),
-        _make_fact("0000000102", "Revenues", 60.0, date(2024, 1, 1), date(2024, 3, 31), 2024, "Q3", date(2024, 4, 25)),
-        _make_fact("0000000102", "Revenues", 65.0, date(2024, 4, 1), date(2024, 6, 30), 2024, "Q4", date(2024, 7, 25)),
-        _make_fact("0000000102", "GrossProfit", 39.0, date(2024, 4, 1), date(2024, 6, 30), 2024, "Q4", date(2024, 7, 25)),
-        _make_fact("0000000102", "Revenues", 50.0, date(2023, 4, 1), date(2023, 6, 30), 2023, "Q4", date(2023, 7, 25)),
+        _make_fact(
+            "0000000102", "Revenues", 50.0,
+            date(2023, 7, 1), date(2023, 9, 30), 2024, "Q1", date(2023, 10, 25),
+        ),
+        _make_fact(
+            "0000000102", "Revenues", 55.0,
+            date(2023, 10, 1), date(2023, 12, 31), 2024, "Q2", date(2024, 1, 25),
+        ),
+        _make_fact(
+            "0000000102", "Revenues", 60.0,
+            date(2024, 1, 1), date(2024, 3, 31), 2024, "Q3", date(2024, 4, 25),
+        ),
+        _make_fact(
+            "0000000102", "Revenues", 65.0,
+            date(2024, 4, 1), date(2024, 6, 30), 2024, "Q4", date(2024, 7, 25),
+        ),
+        _make_fact(
+            "0000000102", "GrossProfit", 39.0,
+            date(2024, 4, 1), date(2024, 6, 30), 2024, "Q4", date(2024, 7, 25),
+        ),
+        _make_fact(
+            "0000000102", "Revenues", 50.0,
+            date(2023, 4, 1), date(2023, 6, 30), 2023, "Q4", date(2023, 7, 25),
+        ),
     ]
     jun_res = compute_period_metrics("SYNB", "0000000102", jun_facts, 2024, "Q4", mappings)
     assert jun_res.metrics["ttm_revenue"].value == 230.0
@@ -165,13 +183,29 @@ def test_five_company_synthetic_coverage_q4_cashflow_ttm_and_yoy() -> None:
 
     # 4. Dec FY company with restatement + total debt (instant facts)
     dec_facts = [
-        _make_fact("0000000104", "Revenues", 120.0, date(2024, 1, 1), date(2024, 3, 31), 2024, "Q1", date(2024, 5, 1), "acc-1"),
-        _make_fact("0000000104", "Revenues", 118.0, date(2024, 1, 1), date(2024, 3, 31), 2024, "Q1", date(2024, 7, 1), "acc-2"),
-        _make_fact("0000000104", "LongTermDebt", 80.0, None, date(2024, 3, 31), 2024, "Q1", date(2024, 5, 1), "acc-1"),
-        _make_fact("0000000104", "ShortTermBorrowings", 20.0, None, date(2024, 3, 31), 2024, "Q1", date(2024, 5, 1), "acc-1"),
+        _make_fact(
+            "0000000104", "Revenues", 120.0,
+            date(2024, 1, 1), date(2024, 3, 31), 2024, "Q1", date(2024, 5, 1), "acc-1",
+        ),
+        _make_fact(
+            "0000000104", "Revenues", 118.0,
+            date(2024, 1, 1), date(2024, 3, 31), 2024, "Q1", date(2024, 7, 1), "acc-2",
+        ),
+        _make_fact(
+            "0000000104", "LongTermDebt", 80.0,
+            None, date(2024, 3, 31), 2024, "Q1", date(2024, 5, 1), "acc-1",
+        ),
+        _make_fact(
+            "0000000104", "ShortTermBorrowings", 20.0,
+            None, date(2024, 3, 31), 2024, "Q1", date(2024, 5, 1), "acc-1",
+        ),
     ]
-    dec_before = compute_period_metrics("SYND", "0000000104", dec_facts, 2024, "Q1", mappings, as_of=date(2024, 6, 1))
-    dec_after = compute_period_metrics("SYND", "0000000104", dec_facts, 2024, "Q1", mappings, as_of=date(2024, 8, 1))
+    dec_before = compute_period_metrics(
+        "SYND", "0000000104", dec_facts, 2024, "Q1", mappings, as_of=date(2024, 6, 1)
+    )
+    dec_after = compute_period_metrics(
+        "SYND", "0000000104", dec_facts, 2024, "Q1", mappings, as_of=date(2024, 8, 1)
+    )
     assert dec_before.metrics["revenue"].value == 120.0
     assert dec_after.metrics["revenue"].value == 118.0
     assert dec_after.metrics["total_debt"].value == 100.0
