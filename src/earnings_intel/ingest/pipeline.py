@@ -7,7 +7,7 @@ import logging
 from dataclasses import dataclass
 from datetime import date
 
-from sqlalchemy import func, select
+from sqlalchemy import CursorResult, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
@@ -90,7 +90,8 @@ def ingest_company(
             .on_conflict_do_nothing(constraint="uq_xbrl_fact_identity")
         )
         res = session.execute(stmt)
-        facts_upserted += int(res.rowcount or 0)
+        if isinstance(res, CursorResult):
+            facts_upserted += int(res.rowcount or 0)
 
     # 2. Filings + sections + chunks
     filings = adapter.list_filings(ticker, forms=forms, limit=max_filings)
@@ -167,7 +168,8 @@ def ingest_company(
                         .on_conflict_do_nothing(index_elements=["chunk_id"])
                     )
                     res = session.execute(chunk_stmt)
-                    chunks_inserted += int(res.rowcount or 0)
+                    if isinstance(res, CursorResult):
+                        chunks_inserted += int(res.rowcount or 0)
         else:
             coverage[rec.accession] = 1.0  # Already ingested (idempotent no-op)
 

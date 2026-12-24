@@ -35,8 +35,8 @@ def select_notable_changes(
     if not notable:
         # Always prioritize headline income/cash flow metrics when movements are muted.
         for fallback in ("revenue", "operating_income", "net_income", "free_cash_flow"):
-            mv = metrics.metrics.get(fallback)
-            if mv is not None and mv.value is not None:
+            fallback_mv = metrics.metrics.get(fallback)
+            if fallback_mv is not None and fallback_mv.value is not None:
                 notable.append(fallback)
     return notable
 
