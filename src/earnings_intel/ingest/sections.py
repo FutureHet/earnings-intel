@@ -10,6 +10,9 @@ from earnings_intel.ingest.filings import HtmlBlock, parse_html_blocks
 
 logger = logging.getLogger(__name__)
 
+_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
+_PART_PREFIX_RE = re.compile(r"^part(?:i|ii|iii|iv)")
+
 
 @dataclass(frozen=True)
 class ExtractedSection:
@@ -23,93 +26,95 @@ class ExtractedSection:
         return sum(len(b.text) for b in self.blocks)
 
 
-_TEN_K_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    (
-        "item_1a_risk_factors",
-        re.compile(r"^\s*item\s+1a[\.\:\-\s]+risk\s+factors", re.IGNORECASE),
-    ),
-    (
-        "item_7_mda",
-        re.compile(
-            r"^\s*item\s+7[\.\:\-\s]+management['\u2019]?s\s+discussion",
-            re.IGNORECASE,
-        ),
-    ),
-    (
-        "item_7a_market_risk",
-        re.compile(
-            r"^\s*item\s+7a[\.\:\-\s]+quantitative\s+and\s+qualitative",
-            re.IGNORECASE,
-        ),
-    ),
+# Compact alphanumeric prefixes handle iXBRL kerning spans ("RIS K"), em-dashes, and 1-row tables.
+_TEN_K_SLUGS: list[tuple[str, tuple[str, ...]]] = [
+    ("item_1a_risk_factors", ("item1ariskfactors",)),
+    ("item_7_mda", ("item7managementsdiscussion", "item7managementdiscussion")),
+    ("item_7a_market_risk", ("item7aquantitativeandqualitative",)),
 ]
 
-_TEN_Q_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    (
-        "item_2_mda",
-        re.compile(
-            r"^\s*item\s+2[\.\:\-\s]+management['\u2019]?s\s+discussion",
-            re.IGNORECASE,
-        ),
-    ),
-    (
-        "item_1a_risk_factors",
-        re.compile(r"^\s*item\s+1a[\.\:\-\s]+risk\s+factors", re.IGNORECASE),
-    ),
+_TEN_Q_SLUGS: list[tuple[str, tuple[str, ...]]] = [
+    ("item_2_mda", ("item2managementsdiscussion", "item2managementdiscussion")),
+    ("item_1a_risk_factors", ("item1ariskfactors",)),
 ]
 
-_ANY_ITEM_RE = re.compile(r"^\s*(?:part\s+[ivx]+[\.\:\-\s]*)?item\s+\d+[a-z]?[\.\:\-\s]", re.I)
+_ANY_ITEM_RE = re.compile(
+    r"^\s*(?:part\s+[ivx]+[\.\:\-\u2013\u2014\|\s,]*)?"
+    r"item\s+\d{1,2}[a-c]?[\.\:\-\u2013\u2014\|\s]",
+    re.IGNORECASE,
+)
 
 
 def expected_sections_for_form(form: str) -> list[str]:
     norm = form.upper().replace("/A", "")
     if norm == "10-K":
-        return [name for name, _ in _TEN_K_PATTERNS]
+        return [name for name, _ in _TEN_K_SLUGS]
     if norm == "10-Q":
-        return [name for name, _ in _TEN_Q_PATTERNS]
+        return [name for name, _ in _TEN_Q_SLUGS]
     return []
+
+
+def _heading_slug(block: HtmlBlock) -> str | None:
+    """Return normalized alphanumeric heading slug if ``block`` looks like a heading."""
+    if len(block.text) > 220 or "\n" in block.text:
+        return None
+    slug = _NON_ALNUM_RE.sub("", block.text.lower())
+    slug = _PART_PREFIX_RE.sub("", slug)
+    return slug or None
+
+
+def _is_any_item_heading(block: HtmlBlock) -> bool:
+    if len(block.text) > 220 or "\n" in block.text:
+        return False
+    return bool(_ANY_ITEM_RE.match(block.text))
+
+
+def _estimate_section_span_chars(blocks: list[HtmlBlock], start_idx: int) -> int:
+    total = 0
+    for probe in range(start_idx + 1, len(blocks)):
+        if _is_any_item_heading(blocks[probe]):
+            break
+        total += len(blocks[probe].text)
+    return total
 
 
 def extract_sections(html: str, form: str) -> list[ExtractedSection]:
     """Detect and extract target SEC sections with table-of-contents filtering.
 
-    Falls back to a single ``full_document`` section if no heading matches so
-    retrieval coverage never silently drops a filing.
+    handles Workiva/Donnelley iXBRL kerning spans, em-dash separators, and 1-row
+    layout heading tables. Falls back to ``full_document`` if no heading matches.
     """
     norm_form = form.upper().replace("/A", "")
-    patterns = _TEN_K_PATTERNS if norm_form == "10-K" else _TEN_Q_PATTERNS
+    slug_specs = _TEN_K_SLUGS if norm_form == "10-K" else _TEN_Q_SLUGS
     blocks = parse_html_blocks(html)
 
-    # Record candidate heading indices, ignoring short TOC clusters.
-    matches: list[tuple[int, str]] = []
+    candidates_by_sec: dict[str, list[int]] = {}
     for idx, block in enumerate(blocks):
-        if block.is_table or len(block.text) > 180:
+        slug = _heading_slug(block)
+        if slug is None:
             continue
-        for sec_name, pat in patterns:
-            if pat.match(block.text):
-                matches.append((idx, sec_name))
+        for sec_name, prefixes in slug_specs:
+            if slug.startswith(prefixes):
+                candidates_by_sec.setdefault(sec_name, []).append(idx)
                 break
 
-    # Keep the last occurrence per section name if it has more body text (skips TOC links).
+    # Choose the occurrence with the largest body character span (skips TOC & 1-line stubs).
     chosen_starts: dict[str, int] = {}
-    for idx, sec_name in matches:
-        chosen_starts[sec_name] = idx
+    for sec_name, idxs in candidates_by_sec.items():
+        chosen_starts[sec_name] = max(
+            idxs,
+            key=lambda pos: (_estimate_section_span_chars(blocks, pos), pos),
+        )
 
     extracted: list[ExtractedSection] = []
     sorted_starts = sorted((pos, name) for name, pos in chosen_starts.items())
     for i, (start_idx, sec_name) in enumerate(sorted_starts):
-        end_idx = len(blocks)
-        if i + 1 < len(sorted_starts):
-            end_idx = sorted_starts[i + 1][0]
-        else:
-            for probe in range(start_idx + 1, len(blocks)):
-                if (
-                    not blocks[probe].is_table
-                    and len(blocks[probe].text) <= 180
-                    and _ANY_ITEM_RE.match(blocks[probe].text)
-                ):
-                    end_idx = probe
-                    break
+        next_target = sorted_starts[i + 1][0] if i + 1 < len(sorted_starts) else len(blocks)
+        end_idx = next_target
+        for probe in range(start_idx + 1, next_target):
+            if _is_any_item_heading(blocks[probe]):
+                end_idx = probe
+                break
         sec_blocks = blocks[start_idx:end_idx]
         if sec_blocks:
             extracted.append(ExtractedSection(name=sec_name, blocks=sec_blocks))

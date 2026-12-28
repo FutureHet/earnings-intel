@@ -25,15 +25,6 @@ def _clean_text(raw: str) -> str:
     return _WHITESPACE_RE.sub(" ", raw.replace("\xa0", " ")).strip()
 
 
-def _has_table_ancestor(node: LexborNode) -> bool:
-    cur = node.parent
-    while cur is not None:
-        if (cur.tag or "").lower() == "table":
-            return True
-        cur = cur.parent
-    return False
-
-
 def _lexbor_table_to_markdown(table_node: LexborNode) -> str:
     rows: list[str] = []
     for tr in table_node.css("tr"):
@@ -51,18 +42,32 @@ def _parse_with_lexbor(html: str) -> list[HtmlBlock]:
     if root is None:
         return []
 
+    block_nodes = [
+        node
+        for node in root.traverse(include_text=False)
+        if (node.tag or "").lower() in _BLOCK_TAGS
+    ]
+    # Single O(N) upward pass marking strict ancestors of block nodes and table descendants
+    ancestors_with_block: set[int] = set()
+    inside_table: set[int] = set()
+    for node in block_nodes:
+        cur = node.parent
+        while cur is not None:
+            ctag = (cur.tag or "").lower()
+            if ctag in _BLOCK_TAGS:
+                ancestors_with_block.add(cur.mem_id)
+            if ctag == "table":
+                inside_table.add(node.mem_id)
+            cur = cur.parent
+
     blocks: list[HtmlBlock] = []
-    for node in root.traverse(include_text=False):
+    for node in block_nodes:
+        if node.mem_id in inside_table:
+            continue
         tag = (node.tag or "").lower()
-        if tag not in _BLOCK_TAGS:
-            continue
-        if tag == "div" and node.css_first("p, table, div, h1, h2, h3, h4") is not None:
-            continue
-        if tag != "table" and _has_table_ancestor(node):
+        if tag == "div" and node.mem_id in ancestors_with_block:
             continue
         if tag == "table":
-            if _has_table_ancestor(node):
-                continue
             md = _lexbor_table_to_markdown(node)
             if len(md) >= 20:
                 blocks.append(HtmlBlock(text=md, is_table=True))

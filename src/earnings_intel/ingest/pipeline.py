@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections import Counter
 from dataclasses import dataclass
 from datetime import date
 
@@ -33,12 +34,30 @@ class IngestReport:
     section_coverage: dict[str, float]
 
 
-def _infer_filing_period(filing: FilingRecord) -> tuple[int, str]:
+def _infer_filing_period(
+    filing: FilingRecord,
+    accession_periods: dict[str, tuple[int, str]] | None = None,
+) -> tuple[int, str]:
+    if accession_periods and filing.accession in accession_periods:
+        return accession_periods[filing.accession]
     dt: date = filing.report_date or filing.filing_date
     if filing.form.upper().startswith("10-K"):
         return (dt.year, "FY")
     quarter = ((dt.month - 1) // 3) + 1
     return (dt.year, f"Q{quarter}")
+
+
+def _build_accession_period_map(
+    facts: list[object],
+) -> dict[str, tuple[int, str]]:
+    counts: dict[str, Counter[tuple[int, str]]] = {}
+    for item in facts:
+        acc = getattr(item, "accession", None)
+        fy = getattr(item, "fy", None)
+        fp = getattr(item, "fp", None)
+        if isinstance(acc, str) and isinstance(fy, int) and isinstance(fp, str) and fp:
+            counts.setdefault(acc, Counter())[(fy, fp.upper())] += 1
+    return {acc: counter.most_common(1)[0][0] for acc, counter in counts.items() if counter}
 
 
 def upsert_company(session: Session, ticker: str, cik: str, sector: str | None = None) -> Company:
@@ -94,13 +113,14 @@ def ingest_company(
             facts_upserted += int(res.rowcount or 0)
 
     # 2. Filings + sections + chunks
+    accession_periods = _build_accession_period_map(list(facts))
     filings = adapter.list_filings(ticker, forms=forms, limit=max_filings)
     chunks_inserted = 0
     coverage: dict[str, float] = {}
 
     for rec in filings:
         existing_filing = session.scalar(select(Filing).where(Filing.accession == rec.accession))
-        fy, fp = _infer_filing_period(rec)
+        fy, fp = _infer_filing_period(rec, accession_periods)
         if existing_filing is None:
             html = adapter.fetch_filing_html(rec)
             sections = extract_sections(html, rec.form)
