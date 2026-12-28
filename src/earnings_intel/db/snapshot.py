@@ -18,6 +18,7 @@ from earnings_intel.retrieval.search import (
     RetrievedChunk,
     hybrid_search_memory,
 )
+from earnings_intel.sources.market import PriceBar
 from earnings_intel.xbrl.facts import FactRecord
 
 
@@ -58,6 +59,8 @@ class SnapshotStore:
         self._facts_by_ticker: dict[str, tuple[str, list[FactRecord]]] = {}
         self._chunks: list[ChunkRecord] = []
         self._events_by_ticker: dict[str, list[dict[str, Any]]] = {}
+        self._insiders_by_ticker: dict[str, list[dict[str, Any]]] = {}
+        self._prices_by_ticker: dict[str, list[PriceBar]] = {}
         self._embeddings: dict[str, list[float]] | None = None
         self._lock = threading.Lock()
         self._load()
@@ -109,6 +112,22 @@ class SnapshotStore:
         for ticker, ev_list in raw.get("events", {}).items():
             if isinstance(ev_list, list):
                 self._events_by_ticker[ticker.upper()] = list(ev_list)
+        for ticker, ins_list in raw.get("insiders", {}).items():
+            if isinstance(ins_list, list):
+                self._insiders_by_ticker[ticker.upper()] = list(ins_list)
+        for ticker, bar_list in raw.get("prices", {}).items():
+            if isinstance(bar_list, list):
+                self._prices_by_ticker[ticker.upper()] = [
+                    PriceBar(
+                        trade_date=date.fromisoformat(str(b["date"])),
+                        open=float(b["open"]),
+                        high=float(b["high"]),
+                        low=float(b["low"]),
+                        close=float(b["close"]),
+                        volume=int(b.get("volume", 0)),
+                    )
+                    for b in bar_list
+                ]
 
     @property
     def is_loaded(self) -> bool:
@@ -153,6 +172,35 @@ class SnapshotStore:
             if len(filtered) >= limit:
                 break
         return filtered
+
+    def get_insiders(
+        self,
+        ticker: str,
+        *,
+        as_of: date | None = None,
+        limit: int = 12,
+    ) -> list[dict[str, Any]]:
+        rows = self._insiders_by_ticker.get(ticker.upper(), [])
+        filtered: list[dict[str, Any]] = []
+        for item in rows:
+            filed_str = str(item.get("filed_date", ""))
+            if as_of is not None and filed_str and date.fromisoformat(filed_str) > as_of:
+                continue
+            filtered.append(item)
+            if len(filtered) >= limit:
+                break
+        return filtered
+
+    def get_price_bars(
+        self,
+        ticker: str,
+        *,
+        as_of: date | None = None,
+    ) -> list[PriceBar]:
+        bars = self._prices_by_ticker.get(ticker.upper(), [])
+        if as_of is None:
+            return list(bars)
+        return [b for b in bars if b.trade_date <= as_of]
 
     def list_companies(self) -> list[CompanySummary]:
         chunks_by_ticker: dict[str, list[ChunkRecord]] = {}

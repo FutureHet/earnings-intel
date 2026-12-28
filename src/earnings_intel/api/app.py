@@ -6,7 +6,7 @@ import json
 import time
 import uuid
 from collections import Counter
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from datetime import date
 from pathlib import Path
 from typing import Any, Literal
@@ -14,17 +14,19 @@ from typing import Any, Literal
 import yaml
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from earnings_intel import DISCLAIMER, __version__
+from earnings_intel.analysis.comparative import generate_comparative_report
 from earnings_intel.analysis.diff import compute_narrative_diff, detect_restatements
 from earnings_intel.analysis.report import generate_report
 from earnings_intel.analysis.schemas import ReportPayload
 from earnings_intel.analysis.validator import validate_report
+from earnings_intel.analysis.valuation import compute_valuation
 from earnings_intel.config import Settings, get_settings
 from earnings_intel.db.models import Company, FilingChunk, XbrlFact
 from earnings_intel.db.session import get_session
@@ -48,8 +50,10 @@ from earnings_intel.retrieval.search import (
 )
 from earnings_intel.sources.edgar import EdgarAdapter
 from earnings_intel.sources.events import EdgarEventsAdapter
+from earnings_intel.sources.insiders import EdgarInsidersAdapter
+from earnings_intel.sources.market import YahooChartMarketAdapter
 from earnings_intel.xbrl.facts import FactRecord
-from earnings_intel.xbrl.metrics import compute_period_metrics, load_metric_mappings
+from earnings_intel.xbrl.metrics import PeriodMetrics, compute_period_metrics, load_metric_mappings
 
 
 class SearchRequest(BaseModel):
@@ -84,6 +88,13 @@ class IngestRequest(BaseModel):
     ticker: str = Field(min_length=1, max_length=16)
     max_filings: int = Field(default=4, ge=1, le=20)
     sector: str | None = None
+
+
+class ComparativeQARequest(BaseModel):
+    tickers: list[str] = Field(min_length=2, max_length=5)
+    question: str = Field(min_length=3)
+    as_of: date | None = None
+    llm_provider: Literal["fake", "anthropic", "openai", "ollama"] | None = None
 
 
 def _build_llm(settings: Settings, provider_override: str | None = None) -> LLMClient:
@@ -808,6 +819,201 @@ def create_app() -> FastAPI:
             sector=req.sector,
         )
         return {"status": "ingested", "report": report.__dict__, "disclaimer": DISCLAIMER}
+
+    @application.get("/v1/valuation")
+    def get_valuation(
+        ticker: str = Query(..., min_length=1, max_length=16),
+        fiscal_year: int = Query(...),
+        fiscal_period: str = Query(..., pattern="^(Q1|Q2|Q3|Q4|FY|q1|q2|q3|q4|fy)$"),
+        as_of: date | None = Query(default=None),
+        session: Session = Depends(get_session),
+    ) -> dict[str, Any]:
+        cik, facts, backend = _load_facts(settings, session, snapshot, ticker)
+        mappings = load_metric_mappings(settings.xbrl_mappings_path)
+        pm = compute_period_metrics(
+            ticker=ticker.upper(),
+            cik=cik,
+            facts=facts,
+            fiscal_year=fiscal_year,
+            fiscal_period=fiscal_period.upper(),
+            mappings=mappings,
+            as_of=as_of,
+        )
+        bars = snapshot.get_price_bars(ticker, as_of=as_of)
+        price_source = "snapshot"
+        if not bars:
+            try:
+                bars = YahooChartMarketAdapter().fetch_daily_bars(ticker, as_of=as_of)
+                price_source = "yahoo_chart"
+            except Exception:
+                bars = []
+                price_source = "unavailable"
+        val = compute_valuation(pm, bars, as_of=as_of).to_dict()
+        val["backend"] = backend
+        val["price_source"] = price_source
+        val["disclaimer"] = DISCLAIMER
+        return val
+
+    @application.get("/v1/insiders")
+    def get_insider_filings(
+        ticker: str = Query(..., min_length=1, max_length=16),
+        as_of: date | None = Query(default=None),
+        limit: int = Query(default=10, ge=1, le=30),
+    ) -> dict[str, Any]:
+        cached = snapshot.get_insiders(ticker, as_of=as_of, limit=limit)
+        if cached:
+            return {
+                "ticker": ticker.upper(),
+                "source": "snapshot",
+                "count": len(cached),
+                "filings": cached,
+                "disclaimer": DISCLAIMER,
+            }
+        adapter = EdgarAdapter(
+            user_agent=settings.sec_user_agent,
+            cache_dir=settings.sec_cache_dir,
+            max_rps=settings.sec_max_rps,
+            timeout_seconds=settings.sec_timeout_seconds,
+            max_retries=settings.sec_max_retries,
+        )
+        try:
+            filings = EdgarInsidersAdapter(adapter).list_insider_filings(
+                ticker, as_of=as_of, limit=limit
+            )
+        except Exception as exc:
+            raise HTTPException(
+                status_code=503,
+                detail=f"Unable to fetch Form 4 filings for {ticker.upper()}: {exc}",
+            ) from exc
+        return {
+            "ticker": ticker.upper(),
+            "source": "edgar",
+            "count": len(filings),
+            "filings": [f.to_dict() for f in filings],
+            "disclaimer": DISCLAIMER,
+        }
+
+    @application.post("/v1/compare/qa")
+    def comparative_qa(
+        req: ComparativeQARequest,
+        session: Session = Depends(get_session),
+    ) -> dict[str, Any]:
+        mappings = load_metric_mappings(settings.xbrl_mappings_path)
+        use_snap = _use_snapshot_backend(settings, session, snapshot)
+        companies_index = {
+            c.ticker: c
+            for c in (snapshot.list_companies() if use_snap else _list_companies_from_db(session))
+        }
+        metrics_by_ticker: dict[str, PeriodMetrics] = {}
+        period_by_ticker: dict[str, tuple[int, str]] = {}
+
+        for raw_tk in req.tickers:
+            tk = raw_tk.upper().strip()
+            cik, facts, _ = _load_facts(settings, session, snapshot, tk)
+            comp = companies_index.get(tk)
+            fy_list = [p for p in (comp.periods if comp else []) if p["fiscal_period"] == "FY"]
+            target: dict[str, Any] = (
+                fy_list[0]
+                if fy_list
+                else (
+                    comp.periods[0]
+                    if comp and comp.periods
+                    else {"fiscal_year": 2025, "fiscal_period": "FY"}
+                )
+            )
+            fy, fp = int(target["fiscal_year"]), str(target["fiscal_period"])
+            period_by_ticker[tk] = (fy, fp)
+            metrics_by_ticker[tk] = compute_period_metrics(
+                ticker=tk,
+                cik=cik,
+                facts=facts,
+                fiscal_year=fy,
+                fiscal_period=fp,
+                mappings=mappings,
+                as_of=req.as_of,
+            )
+
+        cfg = RetrievalConfig(
+            use_dense=settings.retrieval_use_dense,
+            use_lexical=settings.retrieval_use_lexical,
+            use_rerank=settings.retrieval_use_rerank,
+            final_top_k=3,
+        )
+
+        def _retrieve_for(tk: str, q: str) -> list[RetrievedChunk]:
+            fy, fp = period_by_ticker[tk]
+            flt = RetrievalFilters(
+                ticker=tk,
+                fiscal_year=fy,
+                fiscal_period=fp,
+                as_of=req.as_of,
+            )
+            hits, _ = _run_search(session, q, flt, cfg)
+            return hits
+
+        llm_client = _build_llm(settings, provider_override=req.llm_provider)
+        return generate_comparative_report(
+            question=req.question,
+            metrics_by_ticker=metrics_by_ticker,
+            retrieve_per_ticker=_retrieve_for,
+            llm_client=llm_client,
+            rel_tol=settings.validator_rel_tolerance,
+        )
+
+    @application.post("/v1/reports/stream")
+    def stream_report(
+        req: ReportRequest,
+        session: Session = Depends(get_session),
+    ) -> StreamingResponse:
+        cik, facts, backend = _load_facts(settings, session, snapshot, req.ticker)
+        mappings = load_metric_mappings(settings.xbrl_mappings_path)
+
+        def _event_stream() -> Iterator[str]:
+            yield (
+                "event: stage\ndata: "
+                + json.dumps({"stage": "metrics", "status": "running", "backend": backend})
+                + "\n\n"
+            )
+            pm = compute_period_metrics(
+                ticker=req.ticker.upper(),
+                cik=cik,
+                facts=facts,
+                fiscal_year=req.fiscal_year,
+                fiscal_period=req.fiscal_period.upper(),
+                mappings=mappings,
+                as_of=req.as_of,
+            )
+            yield (
+                "event: stage\ndata: "
+                + json.dumps({"stage": "retrieve", "status": "running", "period": pm.period_label})
+                + "\n\n"
+            )
+            cfg = RetrievalConfig(
+                use_dense=settings.retrieval_use_dense,
+                use_lexical=settings.retrieval_use_lexical,
+                use_rerank=settings.retrieval_use_rerank,
+                final_top_k=settings.retrieval_final_top_k,
+            )
+            flt = RetrievalFilters(
+                ticker=req.ticker.upper(),
+                fiscal_year=req.fiscal_year,
+                fiscal_period=req.fiscal_period.upper(),
+                as_of=req.as_of,
+            )
+            llm_client = _build_llm(settings, provider_override=req.llm_provider)
+            out = generate_report(
+                metrics=pm,
+                retrieve_fn=lambda q: _run_search(session, q, flt, cfg)[0],
+                llm_client=llm_client,
+                growth_threshold=settings.notable_growth_pct,
+                margin_bps_threshold=settings.notable_margin_bps,
+                rel_tol=settings.validator_rel_tolerance,
+            )
+            out["backend"] = backend
+            yield "event: report\ndata: " + json.dumps(out) + "\n\n"
+            yield "event: done\ndata: " + json.dumps({"status": "complete"}) + "\n\n"
+
+        return StreamingResponse(_event_stream(), media_type="text/event-stream")
 
     # Serve built React SPA when frontend/dist exists (single-container full-stack hosting)
     dist_dir = settings.frontend_dist_dir

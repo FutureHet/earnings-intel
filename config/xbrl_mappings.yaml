@@ -86,3 +86,11 @@ metrics:
       - DebtCurrent
       - LongTermDebtCurrent
       - ShortTermBorrowings
+
+  shares_outstanding:
+    unit: shares
+    type: instant
+    flow_kind: point
+    tags:
+      - CommonStockSharesOutstanding
+      - WeightedAverageNumberOfDilutedSharesOutstanding
