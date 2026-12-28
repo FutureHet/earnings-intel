@@ -26,10 +26,17 @@ class Settings(BaseSettings):
     sec_timeout_seconds: float = Field(default=30.0, gt=0)
     sec_max_retries: int = Field(default=4, ge=0, le=10)
 
-    # Database
+    # Database & dual-mode fallback (auto | postgres | snapshot)
     database_url: str = Field(
         default="postgresql+psycopg://postgres:postgres@localhost:5432/earnings_intel"
     )
+    data_backend: Literal["auto", "postgres", "snapshot"] = Field(default="auto")
+    snapshot_path: Path = Field(default=Path("eval/fixtures/sec_eval_snapshot.json"))
+    eval_baseline_path: Path = Field(default=Path("eval/baseline.json"))
+    eval_report_path: Path = Field(default=Path("eval/report.md"))
+    eval_golden_dir: Path = Field(default=Path("eval/golden"))
+    frontend_dist_dir: Path = Field(default=Path("frontend/dist"))
+    cors_origins: str = Field(default="*")
 
     # Config paths
     xbrl_mappings_path: Path = Field(default=Path("config/xbrl_mappings.yaml"))

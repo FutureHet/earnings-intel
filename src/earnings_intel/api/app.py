@@ -1,23 +1,33 @@
-"""FastAPI app with request-ID middleware and structured logging."""
+"""FastAPI app with request-ID middleware, dual-mode DB/snapshot backend, and Phase 2 APIs."""
 
 from __future__ import annotations
 
+import json
 import time
 import uuid
+from collections import Counter
 from collections.abc import Awaitable, Callable
 from datetime import date
-from typing import Any
+from pathlib import Path
+from typing import Any, Literal
 
+import yaml
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from earnings_intel import DISCLAIMER, __version__
 from earnings_intel.analysis.report import generate_report
+from earnings_intel.analysis.schemas import ReportPayload
+from earnings_intel.analysis.validator import validate_report
 from earnings_intel.config import Settings, get_settings
-from earnings_intel.db.models import Company, XbrlFact
+from earnings_intel.db.models import Company, FilingChunk, XbrlFact
 from earnings_intel.db.session import get_session
+from earnings_intel.db.snapshot import CompanySummary, SnapshotStore
 from earnings_intel.ingest.embed import build_embedder
 from earnings_intel.llm import (
     AnthropicClient,
@@ -28,7 +38,12 @@ from earnings_intel.llm import (
 )
 from earnings_intel.logging_utils import configure_logging, request_id_var
 from earnings_intel.retrieval.rerank import build_reranker
-from earnings_intel.retrieval.search import RetrievalConfig, RetrievalFilters, hybrid_search_db
+from earnings_intel.retrieval.search import (
+    RetrievalConfig,
+    RetrievalFilters,
+    RetrievedChunk,
+    hybrid_search_db,
+)
 from earnings_intel.xbrl.facts import FactRecord
 from earnings_intel.xbrl.metrics import compute_period_metrics, load_metric_mappings
 
@@ -51,27 +66,66 @@ class ReportRequest(BaseModel):
     fiscal_year: int
     fiscal_period: str = Field(pattern="^(Q1|Q2|Q3|Q4|FY|q1|q2|q3|q4|fy)$")
     as_of: date | None = None
+    llm_provider: Literal["fake", "anthropic", "openai", "ollama"] | None = None
 
 
-def _build_llm(settings: Settings) -> LLMClient:
-    if settings.llm_provider == "anthropic":
+class ValidateRequest(BaseModel):
+    report: ReportPayload
+    allowed_values: list[float] = Field(default_factory=list)
+    valid_chunk_ids: list[str] = Field(default_factory=list)
+    rel_tol: float = Field(default=0.005, ge=0.0, le=0.1)
+
+
+def _build_llm(settings: Settings, provider_override: str | None = None) -> LLMClient:
+    provider = provider_override or settings.llm_provider
+    if provider == "anthropic":
         return AnthropicClient(
             api_key=settings.anthropic_api_key,
             model=settings.llm_model,
             base_url=settings.anthropic_base_url,
         )
-    if settings.llm_provider == "openai":
+    if provider == "openai":
         return OpenAICompatibleClient(
             api_key=settings.openai_api_key,
             model=settings.openai_model,
             base_url=settings.openai_base_url,
         )
-    if settings.llm_provider == "ollama":
+    if provider == "ollama":
         return OllamaClient(
             model=settings.ollama_model,
             base_url=settings.ollama_base_url,
         )
     return FakeLLM()
+
+
+def _load_seed_metadata(path: Path) -> dict[str, dict[str, Any]]:
+    if not path.exists():
+        return {}
+    raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    return {
+        str(entry["symbol"]).upper(): dict(entry)
+        for entry in raw.get("tickers", [])
+        if isinstance(entry, dict) and entry.get("symbol")
+    }
+
+
+def _db_is_available(session: Session) -> bool:
+    try:
+        session.execute(text("SELECT 1"))
+        return True
+    except Exception:
+        return False
+
+
+def _use_snapshot_backend(settings: Settings, session: Session, snapshot: SnapshotStore) -> bool:
+    if settings.data_backend == "snapshot":
+        return True
+    if settings.data_backend == "postgres":
+        return False
+    # Auto mode: prefer Postgres when online; fall back seamlessly to recorded SEC snapshot.
+    if _db_is_available(session):
+        return False
+    return snapshot.is_loaded
 
 
 def _load_facts_from_db(session: Session, ticker: str) -> tuple[str, list[FactRecord]]:
@@ -99,14 +153,127 @@ def _load_facts_from_db(session: Session, ticker: str) -> tuple[str, list[FactRe
     return company.cik, facts
 
 
+def _load_facts(
+    settings: Settings,
+    session: Session,
+    snapshot: SnapshotStore,
+    ticker: str,
+) -> tuple[str, list[FactRecord], str]:
+    if _use_snapshot_backend(settings, session, snapshot):
+        found = snapshot.get_company_facts(ticker)
+        if found is None:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Ticker {ticker.upper()} not found in snapshot",
+            )
+        return found[0], found[1], "snapshot"
+    cik, facts = _load_facts_from_db(session, ticker)
+    return cik, facts, "postgres"
+
+
+def _list_companies_from_db(session: Session) -> list[CompanySummary]:
+    companies = session.scalars(select(Company).order_by(Company.ticker)).all()
+    summaries: list[CompanySummary] = []
+    for comp in companies:
+        fact_count = int(
+            session.scalar(select(func.count(XbrlFact.id)).where(XbrlFact.cik == comp.cik)) or 0
+        )
+        chunk_count = int(
+            session.scalar(
+                select(func.count(FilingChunk.id)).where(FilingChunk.ticker == comp.ticker)
+            )
+            or 0
+        )
+        raw_periods = session.execute(
+            select(XbrlFact.fy, XbrlFact.fp)
+            .where(XbrlFact.cik == comp.cik, XbrlFact.fy.is_not(None))
+            .distinct()
+        ).all()
+        chunk_periods = {
+            (int(r[0]), str(r[1]))
+            for r in session.execute(
+                select(FilingChunk.fiscal_year, FilingChunk.fiscal_period)
+                .where(FilingChunk.ticker == comp.ticker)
+                .distinct()
+            ).all()
+        }
+        valid_periods = [
+            (int(fy), str(fp))
+            for fy, fp in raw_periods
+            if fy is not None and str(fp) in {"Q1", "Q2", "Q3", "Q4", "FY"}
+        ]
+        valid_periods.sort(
+            key=lambda p: (p[0], 5 if p[1] == "FY" else int(p[1][1])),
+            reverse=True,
+        )
+        summaries.append(
+            CompanySummary(
+                ticker=comp.ticker,
+                cik=comp.cik,
+                sector=comp.sector,
+                fiscal_year_end_month=comp.fiscal_year_end_month,
+                periods=[
+                    {
+                        "fiscal_year": fy,
+                        "fiscal_period": fp,
+                        "has_chunks": (fy, fp) in chunk_periods,
+                    }
+                    for fy, fp in valid_periods[:10]
+                ],
+                fact_count=fact_count,
+                chunk_count=chunk_count,
+            )
+        )
+    return summaries
+
+
+def _parse_ablation_markdown(report_path: Path) -> list[dict[str, Any]]:
+    if not report_path.exists():
+        return []
+    rows: list[dict[str, Any]] = []
+    for line in report_path.read_text(encoding="utf-8").splitlines():
+        if not line.startswith("| `"):
+            continue
+        cells = [c.strip().strip("`") for c in line.strip("|").split("|")]
+        if len(cells) < 9:
+            continue
+        rows.append(
+            {
+                "mode": cells[0],
+                "items_evaluated": int(cells[1]),
+                "numeric_accuracy": None if cells[2] == "pending" else float(cells[2]),
+                "recall_at_k": None if cells[3] == "pending" else float(cells[3]),
+                "mrr": None if cells[4] == "pending" else float(cells[4]),
+                "citation_precision": None if cells[5] == "pending" else float(cells[5]),
+                "citation_recall": None if cells[6] == "pending" else float(cells[6]),
+                "claim_faithfulness": None if cells[7] == "pending" else float(cells[7]),
+                "validator_catch_rate": None if cells[8] == "pending" else float(cells[8]),
+            }
+        )
+    return rows
+
+
 def create_app() -> FastAPI:
     settings = get_settings()
     configure_logging(settings.log_level)
+    snapshot = SnapshotStore(
+        snapshot_path=settings.snapshot_path,
+        seed_metadata=_load_seed_metadata(settings.seed_tickers_path),
+    )
 
     application = FastAPI(
         title="earnings-intel",
         version=__version__,
         description="Point-in-time SEC filing intelligence. " + DISCLAIMER,
+    )
+
+    origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()]
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=origins or ["*"],
+        allow_credentials=False,
+        allow_methods=["*"],
+        allow_headers=["*"],
     )
 
     @application.middleware("http")
@@ -127,15 +294,36 @@ def create_app() -> FastAPI:
 
     @application.get("/healthz")
     def healthz(session: Session = Depends(get_session)) -> dict[str, Any]:
-        db_ok = True
-        try:
-            session.execute(text("SELECT 1"))
-        except Exception:
-            db_ok = False
+        db_ok = _db_is_available(session)
+        active_backend = (
+            "snapshot"
+            if settings.data_backend == "snapshot" or (not db_ok and snapshot.is_loaded)
+            else "postgres"
+        )
         return {
             "status": "ok" if db_ok else "degraded",
             "version": __version__,
             "db_ok": db_ok,
+            "snapshot_ready": snapshot.is_loaded,
+            "active_backend": active_backend,
+            "disclaimer": DISCLAIMER,
+        }
+
+    @application.get("/v1/companies")
+    def list_companies(session: Session = Depends(get_session)) -> dict[str, Any]:
+        if _use_snapshot_backend(settings, session, snapshot):
+            items = snapshot.list_companies()
+            backend = "snapshot"
+        else:
+            items = _list_companies_from_db(session)
+            backend = "postgres"
+            if not items and settings.data_backend == "auto" and snapshot.is_loaded:
+                items = snapshot.list_companies()
+                backend = "snapshot"
+        return {
+            "backend": backend,
+            "count": len(items),
+            "companies": [c.to_dict() for c in items],
             "disclaimer": DISCLAIMER,
         }
 
@@ -147,7 +335,7 @@ def create_app() -> FastAPI:
         as_of: date | None = Query(default=None),
         session: Session = Depends(get_session),
     ) -> dict[str, Any]:
-        cik, facts = _load_facts_from_db(session, ticker)
+        cik, facts, backend = _load_facts(settings, session, snapshot, ticker)
         mappings = load_metric_mappings(settings.xbrl_mappings_path)
         result = compute_period_metrics(
             ticker=ticker.upper(),
@@ -159,14 +347,80 @@ def create_app() -> FastAPI:
             as_of=as_of,
         )
         payload = result.to_dict()
+        payload["backend"] = backend
         payload["disclaimer"] = DISCLAIMER
         return payload
 
-    @application.post("/v1/search")
-    def search_chunks(
-        req: SearchRequest,
+    @application.get("/v1/compare")
+    def compare_periods(
+        ticker: str = Query(..., min_length=1, max_length=16),
+        fiscal_year: int = Query(...),
+        fiscal_period: str = Query(..., pattern="^(Q1|Q2|Q3|Q4|FY|q1|q2|q3|q4|fy)$"),
+        compare_fiscal_year: int = Query(...),
+        compare_fiscal_period: str = Query(..., pattern="^(Q1|Q2|Q3|Q4|FY|q1|q2|q3|q4|fy)$"),
+        as_of: date | None = Query(default=None),
+        compare_as_of: date | None = Query(default=None),
         session: Session = Depends(get_session),
     ) -> dict[str, Any]:
+        cik, facts, backend = _load_facts(settings, session, snapshot, ticker)
+        mappings = load_metric_mappings(settings.xbrl_mappings_path)
+        cur = compute_period_metrics(
+            ticker=ticker.upper(),
+            cik=cik,
+            facts=facts,
+            fiscal_year=fiscal_year,
+            fiscal_period=fiscal_period.upper(),
+            mappings=mappings,
+            as_of=as_of,
+        )
+        base = compute_period_metrics(
+            ticker=ticker.upper(),
+            cik=cik,
+            facts=facts,
+            fiscal_year=compare_fiscal_year,
+            fiscal_period=compare_fiscal_period.upper(),
+            mappings=mappings,
+            as_of=compare_as_of,
+        )
+        deltas: dict[str, dict[str, Any]] = {}
+        for key, cur_mv in cur.metrics.items():
+            if key.endswith(("_yoy", "_qoq", "_bps")):
+                continue
+            base_mv = base.metrics.get(key)
+            abs_diff: float | None = None
+            pct_diff: float | None = None
+            if cur_mv.value is not None and base_mv is not None and base_mv.value is not None:
+                abs_diff = round(cur_mv.value - base_mv.value, 6)
+                if base_mv.value != 0:
+                    pct_diff = round((cur_mv.value - base_mv.value) / abs(base_mv.value), 6)
+            deltas[key] = {
+                "unit": cur_mv.unit,
+                "current": cur_mv.value,
+                "baseline": base_mv.value if base_mv else None,
+                "abs_change": abs_diff,
+                "pct_change": pct_diff,
+                "restated": (
+                    fiscal_year == compare_fiscal_year
+                    and fiscal_period.upper() == compare_fiscal_period.upper()
+                    and abs_diff not in (None, 0.0)
+                ),
+            }
+        return {
+            "ticker": ticker.upper(),
+            "cik": cik,
+            "backend": backend,
+            "current": cur.to_dict(),
+            "baseline": base.to_dict(),
+            "deltas": deltas,
+            "disclaimer": DISCLAIMER,
+        }
+
+    def _run_search(
+        session: Session,
+        query: str,
+        filters: RetrievalFilters,
+        cfg: RetrievalConfig,
+    ) -> tuple[list[RetrievedChunk], str]:
         embedder = build_embedder(
             model_name=settings.embedding_model,
             dim=settings.embedding_dim,
@@ -176,6 +430,15 @@ def create_app() -> FastAPI:
             model_name=settings.reranker_model,
             use_stub=settings.use_stub_models,
         )
+        if _use_snapshot_backend(settings, session, snapshot):
+            return snapshot.search(query, filters, cfg, embedder, reranker), "snapshot"
+        return hybrid_search_db(session, query, filters, cfg, embedder, reranker), "postgres"
+
+    @application.post("/v1/search")
+    def search_chunks(
+        req: SearchRequest,
+        session: Session = Depends(get_session),
+    ) -> dict[str, Any]:
         cfg = RetrievalConfig(
             use_dense=settings.retrieval_use_dense if req.use_dense is None else req.use_dense,
             use_lexical=(
@@ -194,11 +457,44 @@ def create_app() -> FastAPI:
             as_of=req.as_of,
             allow_comparison_periods=req.allow_comparison_periods,
         )
-        hits = hybrid_search_db(session, req.query, filters, cfg, embedder, reranker)
+        hits, backend = _run_search(session, req.query, filters, cfg)
         return {
+            "backend": backend,
             "mode": cfg.mode_name,
             "count": len(hits),
             "results": [h.to_dict() for h in hits],
+            "disclaimer": DISCLAIMER,
+        }
+
+    @application.post("/v1/search/ablate")
+    def ablate_search(
+        req: SearchRequest,
+        session: Session = Depends(get_session),
+    ) -> dict[str, Any]:
+        filters = RetrievalFilters(
+            ticker=req.ticker.upper(),
+            fiscal_year=req.fiscal_year,
+            fiscal_period=req.fiscal_period.upper() if req.fiscal_period else None,
+            as_of=req.as_of,
+            allow_comparison_periods=req.allow_comparison_periods,
+        )
+        top_k = req.top_k or min(5, settings.retrieval_final_top_k)
+        configs = [
+            RetrievalConfig(use_dense=True, use_lexical=False, use_rerank=False, final_top_k=top_k),
+            RetrievalConfig(use_dense=False, use_lexical=True, use_rerank=False, final_top_k=top_k),
+            RetrievalConfig(use_dense=True, use_lexical=True, use_rerank=False, final_top_k=top_k),
+            RetrievalConfig(use_dense=True, use_lexical=True, use_rerank=True, final_top_k=top_k),
+        ]
+        modes_out: dict[str, list[dict[str, Any]]] = {}
+        backend = "postgres"
+        for cfg in configs:
+            hits, backend = _run_search(session, req.query, filters, cfg)
+            modes_out[cfg.mode_name] = [h.to_dict() for h in hits]
+        return {
+            "backend": backend,
+            "query": req.query,
+            "ticker": req.ticker.upper(),
+            "modes": modes_out,
             "disclaimer": DISCLAIMER,
         }
 
@@ -207,7 +503,7 @@ def create_app() -> FastAPI:
         req: ReportRequest,
         session: Session = Depends(get_session),
     ) -> dict[str, Any]:
-        cik, facts = _load_facts_from_db(session, req.ticker)
+        cik, facts, backend = _load_facts(settings, session, snapshot, req.ticker)
         mappings = load_metric_mappings(settings.xbrl_mappings_path)
         metrics = compute_period_metrics(
             ticker=req.ticker.upper(),
@@ -217,15 +513,6 @@ def create_app() -> FastAPI:
             fiscal_period=req.fiscal_period.upper(),
             mappings=mappings,
             as_of=req.as_of,
-        )
-        embedder = build_embedder(
-            model_name=settings.embedding_model,
-            dim=settings.embedding_dim,
-            use_stub=settings.use_stub_models,
-        )
-        reranker = build_reranker(
-            model_name=settings.reranker_model,
-            use_stub=settings.use_stub_models,
         )
         cfg = RetrievalConfig(
             use_dense=settings.retrieval_use_dense,
@@ -242,15 +529,89 @@ def create_app() -> FastAPI:
             fiscal_period=req.fiscal_period.upper(),
             as_of=req.as_of,
         )
-        llm_client = _build_llm(settings)
-        return generate_report(
+        llm_client = _build_llm(settings, provider_override=req.llm_provider)
+        out = generate_report(
             metrics=metrics,
-            retrieve_fn=lambda q: hybrid_search_db(session, q, filters, cfg, embedder, reranker),
+            retrieve_fn=lambda q: _run_search(session, q, filters, cfg)[0],
             llm_client=llm_client,
             growth_threshold=settings.notable_growth_pct,
             margin_bps_threshold=settings.notable_margin_bps,
             rel_tol=settings.validator_rel_tolerance,
         )
+        out["backend"] = backend
+        return out
+
+    @application.post("/v1/validate")
+    def validate_payload(req: ValidateRequest) -> dict[str, Any]:
+        result = validate_report(
+            req.report,
+            allowed_values=req.allowed_values,
+            valid_chunk_ids=set(req.valid_chunk_ids),
+            rel_tol=req.rel_tol,
+        )
+        return {
+            "validation": result.model_dump(),
+            "report": req.report.model_dump(),
+            "disclaimer": DISCLAIMER,
+        }
+
+    @application.get("/v1/eval/summary")
+    def get_eval_summary() -> dict[str, Any]:
+        baseline: dict[str, Any] = {}
+        if settings.eval_baseline_path.exists():
+            baseline = json.loads(settings.eval_baseline_path.read_text(encoding="utf-8"))
+        ablations = _parse_ablation_markdown(settings.eval_report_path)
+
+        by_type: Counter[str] = Counter()
+        by_ticker: Counter[str] = Counter()
+        verified_count = 0
+        unverified_count = 0
+        if settings.eval_golden_dir.exists():
+            for path in sorted(settings.eval_golden_dir.glob("*.jsonl")):
+                for line in path.read_text(encoding="utf-8").splitlines():
+                    stripped = line.strip()
+                    if not stripped:
+                        continue
+                    row = json.loads(stripped)
+                    if row.get("human_verified", False):
+                        verified_count += 1
+                        by_type[str(row.get("type", "unknown"))] += 1
+                        by_ticker[str(row.get("ticker", "unknown"))] += 1
+                    else:
+                        unverified_count += 1
+
+        return {
+            "baseline": baseline,
+            "ablations": ablations,
+            "golden_breakdown": {
+                "verified_total": verified_count,
+                "unverified_total": unverified_count,
+                "by_type": dict(by_type),
+                "by_ticker": dict(by_ticker),
+            },
+            "disclaimer": DISCLAIMER,
+        }
+
+    # Serve built React SPA when frontend/dist exists (single-container full-stack hosting)
+    dist_dir = settings.frontend_dist_dir
+    assets_dir = dist_dir / "assets"
+    index_html = dist_dir / "index.html"
+    if assets_dir.exists():
+        application.mount("/assets", StaticFiles(directory=assets_dir), name="assets")
+    if index_html.exists():
+
+        @application.get("/", include_in_schema=False)
+        def serve_spa_root() -> FileResponse:
+            return FileResponse(index_html)
+
+        @application.get("/{full_path:path}", include_in_schema=False)
+        def serve_spa_fallback(full_path: str) -> FileResponse:
+            if full_path.startswith(("v1/", "healthz", "docs", "openapi.json", "redoc")):
+                raise HTTPException(status_code=404, detail="Not found")
+            candidate = dist_dir / full_path
+            if candidate.is_file():
+                return FileResponse(candidate)
+            return FileResponse(index_html)
 
     return application
 
