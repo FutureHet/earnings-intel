@@ -1,6 +1,6 @@
 """Point-in-time SEC filing intelligence."""
 
-__version__ = "0.3.0"
+__version__ = "1.0.0"
 
 DISCLAIMER = (
     "Informational analysis of public SEC filings only. Not investment advice, "

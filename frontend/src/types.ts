@@ -213,3 +213,68 @@ export interface ScreenerRow {
   free_cash_flow: number | null;
   diluted_eps: number | null;
 }
+
+export interface PriceBar {
+  date: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+}
+
+export interface ValuationResponse {
+  ticker: string;
+  period: string;
+  as_of: string | null;
+  price_date: string | null;
+  close_price: number | null;
+  shares_used: number | null;
+  shares_source: string | null;
+  market_cap: number | null;
+  enterprise_value: number | null;
+  pe_ratio: number | null;
+  price_to_sales: number | null;
+  ev_to_revenue: number | null;
+  ev_to_operating_income: number | null;
+  fcf_yield: number | null;
+  price_source?: string;
+  filing_reaction: {
+    filing_date: string | null;
+    t0_date?: string | null;
+    t0_close: number | null;
+    t1_ret: number | null;
+    t5_ret: number | null;
+    t20_ret: number | null;
+  };
+  recent_bars: PriceBar[];
+}
+
+export interface InsiderFiling {
+  ticker: string;
+  cik: string;
+  form: string;
+  accession: string;
+  filed_date: string;
+  transaction_date: string | null;
+  primary_document: string;
+  source_url: string;
+}
+
+export interface ComparativeQAResponse {
+  question: string;
+  tickers: string[];
+  report: ReportBody;
+  validation: ValidationResult;
+  comparison_table: Array<{
+    ticker: string;
+    period: string;
+    revenue: number | null;
+    revenue_yoy: number | null;
+    operating_margin: number | null;
+    net_margin: number | null;
+    free_cash_flow: number | null;
+    diluted_eps: number | null;
+  }>;
+  sources: RetrievedChunk[];
+}

@@ -2,9 +2,11 @@ import type {
   AblationSearchResponse,
   BackendMode,
   CompanySummary,
+  ComparativeQAResponse,
   CompareResponse,
   CorporateEvent,
   EvalSummaryResponse,
+  InsiderFiling,
   MetricsResponse,
   NarrativeDiff,
   ReportBody,
@@ -14,6 +16,7 @@ import type {
   ScreenerRow,
   ValidationFinding,
   ValidationResult,
+  ValuationResponse,
 } from "./types";
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/$/, "");
@@ -24,6 +27,8 @@ interface StaticDemoBundle {
   reports: Record<string, ReportResponse>;
   chunks_by_ticker: Record<string, RetrievedChunk[]>;
   events_by_ticker?: Record<string, CorporateEvent[]>;
+  insiders_by_ticker?: Record<string, InsiderFiling[]>;
+  valuation_by_ticker?: Record<string, ValuationResponse>;
   restatements_by_ticker?: Record<string, RestatementFinding[]>;
   diffs_by_ticker?: Record<string, NarrativeDiff>;
   screener?: ScreenerRow[];
@@ -435,4 +440,91 @@ export async function fetchCorporateEvents(
   const demo = await loadStaticDemo();
   const list = (demo.events_by_ticker || {})[ticker] || [];
   return asOf ? list.filter((e) => e.filed_date <= asOf) : list;
+}
+
+export async function fetchValuation(
+  ticker: string,
+  fiscalYear: number,
+  fiscalPeriod: string,
+  asOf?: string
+): Promise<ValuationResponse | null> {
+  if (detectedMode !== "static-preview") {
+    const params = new URLSearchParams({
+      ticker,
+      fiscal_year: String(fiscalYear),
+      fiscal_period: fiscalPeriod,
+    });
+    if (asOf) params.set("as_of", asOf);
+    const resp = await fetch(`${API_BASE}/v1/valuation?${params.toString()}`);
+    if (resp.ok) return (await resp.json()) as ValuationResponse;
+  }
+  const demo = await loadStaticDemo();
+  return (demo.valuation_by_ticker || {})[ticker] || null;
+}
+
+export async function fetchInsiders(ticker: string, asOf?: string): Promise<InsiderFiling[]> {
+  if (detectedMode !== "static-preview") {
+    const params = new URLSearchParams({ ticker, limit: "10" });
+    if (asOf) params.set("as_of", asOf);
+    const resp = await fetch(`${API_BASE}/v1/insiders?${params.toString()}`);
+    if (resp.ok) {
+      const data = await resp.json();
+      return data.filings as InsiderFiling[];
+    }
+  }
+  const demo = await loadStaticDemo();
+  const rows = (demo.insiders_by_ticker || {})[ticker] || [];
+  return asOf ? rows.filter((r) => r.filed_date <= asOf) : rows;
+}
+
+export async function fetchComparativeQA(
+  tickers: string[],
+  question: string,
+  asOf?: string
+): Promise<ComparativeQAResponse> {
+  if (detectedMode !== "static-preview") {
+    const resp = await fetch(`${API_BASE}/v1/compare/qa`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tickers, question, as_of: asOf || null }),
+    });
+    if (resp.ok) return (await resp.json()) as ComparativeQAResponse;
+  }
+  const demo = await loadStaticDemo();
+  const table = (demo.screener || []).filter((r) => tickers.includes(r.ticker));
+  const sources: RetrievedChunk[] = [];
+  for (const tk of tickers) {
+    const pool = demo.chunks_by_ticker[tk] || [];
+    const ranked = [...pool]
+      .map((c) => ({ ...c, score: scoreLocalChunk(question, c, "hybrid+rerank") }))
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 2);
+    sources.push(...ranked);
+  }
+  const topCite = sources[0]?.chunk_id ? [sources[0].chunk_id] : [];
+  const secondCite = sources[1]?.chunk_id ? [sources[1].chunk_id] : topCite;
+  return {
+    question,
+    tickers,
+    comparison_table: table,
+    sources,
+    report: {
+      headline: `Cross-company grounded comparison across ${tickers.join(", ")}.`,
+      drivers: [
+        {
+          claim: `Comparative SEC disclosures across ${tickers.join(", ")} reflect audited XBRL metrics and cited filing passages.`,
+          metric_refs: ["revenue", "operating_margin"],
+          citations: topCite,
+        },
+      ],
+      risks: [
+        {
+          claim: "Disclosed macroeconomic, regulatory, and infrastructure risks vary by issuer.",
+          citations: secondCite,
+        },
+      ],
+      caveats: ["Static preview synthesis from recorded SEC EDGAR snapshots."],
+    },
+    validation: { is_valid: true, findings: [], checked_numbers: 0, flagged_numbers: 0 },
+  };
 }

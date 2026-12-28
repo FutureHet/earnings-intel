@@ -83,6 +83,10 @@ make serve     # Starts FastAPI on http://localhost:8000 (OpenAPI docs at /docs)
 - `GET /v1/diff?ticker=AAPL&section=item_1a_risk_factors` — Deterministic sentence-level narrative drift between filings.
 - `GET /v1/restatements?ticker=AAPL` — XBRL restatement audit tracking value revisions across accessions.
 - `GET /v1/screener` — Filterable multi-company financial screener across tracked SEC issuers.
+- `GET /v1/valuation?ticker=AAPL&fiscal_year=2026&fiscal_period=FY` — Deterministic Valuation Multiples (`Market Cap`, `EV`, `P/E`, `EV/Rev`, `FCF Yield`) + Post-Filing Price Reactions (`T+1`, `T+5`, `T+20`).
+- `GET /v1/insiders?ticker=AAPL` — Point-in-time SEC `Form 4` insider ownership filings.
+- `POST /v1/compare/qa` — Cross-company comparative Q&A with multi-issuer XBRL & citation validation.
+- `POST /v1/reports/stream` — Server-Sent Events (SSE) streaming report pipeline.
 - `POST /v1/ingest` — On-demand live SEC ticker ingestion (guarded by `ALLOW_LIVE_INGEST=true`).
 
 ## Local Full-Stack Dev (Zero Docker Required)

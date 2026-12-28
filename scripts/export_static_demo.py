@@ -10,6 +10,7 @@ from typing import Any
 from earnings_intel import DISCLAIMER
 from earnings_intel.analysis.diff import compute_narrative_diff, detect_restatements
 from earnings_intel.analysis.report import generate_report
+from earnings_intel.analysis.valuation import compute_valuation
 from earnings_intel.api.app import _load_seed_metadata, _parse_ablation_markdown
 from earnings_intel.config import get_settings
 from earnings_intel.db.snapshot import SnapshotStore
@@ -36,6 +37,8 @@ def export_demo_bundle(out_path: Path) -> dict[str, Any]:
     reports_map: dict[str, Any] = {}
     chunks_by_ticker: dict[str, list[dict[str, Any]]] = {}
     events_by_ticker: dict[str, list[dict[str, Any]]] = {}
+    insiders_by_ticker: dict[str, list[dict[str, Any]]] = {}
+    valuation_by_ticker: dict[str, dict[str, Any]] = {}
     restatements_by_ticker: dict[str, list[dict[str, Any]]] = {}
     diffs_by_ticker: dict[str, dict[str, Any]] = {}
     screener_rows: list[dict[str, Any]] = []
@@ -47,6 +50,7 @@ def export_demo_bundle(out_path: Path) -> dict[str, Any]:
             continue
         cik, facts = found
         events_by_ticker[ticker] = store.get_events(ticker, limit=8)
+        insiders_by_ticker[ticker] = store.get_insiders(ticker, limit=10)
         restatements_by_ticker[ticker] = [r.to_dict() for r in detect_restatements(ticker, facts)]
 
         # Narrative diff for Risk Factors (latest two filings)
@@ -95,6 +99,10 @@ def export_demo_bundle(out_path: Path) -> dict[str, Any]:
                     "diluted_eps": spm.metrics["diluted_eps"].value,
                 }
             )
+            bars = store.get_price_bars(ticker)
+            val = compute_valuation(spm, bars).to_dict()
+            val["price_source"] = "snapshot"
+            valuation_by_ticker[ticker] = val
 
         for per in periods:
             fy = int(per["fiscal_year"])
@@ -140,6 +148,8 @@ def export_demo_bundle(out_path: Path) -> dict[str, Any]:
         "reports": reports_map,
         "chunks_by_ticker": chunks_by_ticker,
         "events_by_ticker": events_by_ticker,
+        "insiders_by_ticker": insiders_by_ticker,
+        "valuation_by_ticker": valuation_by_ticker,
         "restatements_by_ticker": restatements_by_ticker,
         "diffs_by_ticker": diffs_by_ticker,
         "screener": screener_rows,

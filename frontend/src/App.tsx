@@ -3,34 +3,50 @@ import {
   detectBackend,
   fetchAblateSearch,
   fetchCompanies,
+  fetchComparativeQA,
   fetchCompare,
   fetchCorporateEvents,
   fetchEvalSummary,
+  fetchInsiders,
   fetchMetrics,
   fetchNarrativeDiff,
   fetchReport,
   fetchRestatements,
   fetchScreener,
+  fetchValuation,
   runLiveValidate,
 } from "./api";
 import type {
   AblationSearchResponse,
   BackendMode,
   CompanySummary,
+  ComparativeQAResponse,
   CompareResponse,
   CorporateEvent,
   EvalSummaryResponse,
+  InsiderFiling,
   MetricsResponse,
   MetricValue,
   NarrativeDiff,
+  PriceBar,
   ReportBody,
   ReportResponse,
   RestatementFinding,
   ScreenerRow,
   ValidationResult,
+  ValuationResponse,
 } from "./types";
 
-type TabKey = "metrics" | "retrieval" | "report" | "validator" | "eval" | "screener" | "diff";
+type TabKey =
+  | "metrics"
+  | "retrieval"
+  | "report"
+  | "validator"
+  | "eval"
+  | "screener"
+  | "diff"
+  | "valuation"
+  | "comparative";
 
 const HEADLINE_METRICS = [
   { key: "revenue", label: "Revenue", yoyKey: "revenue_yoy" },
@@ -129,6 +145,43 @@ function secAccessionUrl(cik: string, accession: string | null): string | null {
   return `https://www.sec.gov/Archives/edgar/data/${cikInt}/${accNoDash}/${accession}-index.htm`;
 }
 
+function PriceChartSvg({ bars }: { bars: PriceBar[] }) {
+  if (bars.length < 2) {
+    return <p style={{ fontSize: 13, color: "var(--muted)" }}>No price bars available.</p>;
+  }
+  const w = 640;
+  const h = 180;
+  const pad = 16;
+  const closes = bars.map((b) => b.close);
+  const minV = Math.min(...closes);
+  const maxV = Math.max(...closes);
+  const span = maxV - minV || 1;
+  const pts = bars
+    .map((b, i) => {
+      const x = pad + (i / (bars.length - 1)) * (w - pad * 2);
+      const y = h - pad - ((b.close - minV) / span) * (h - pad * 2);
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(" ");
+  const up = closes[closes.length - 1] >= closes[0];
+  return (
+    <svg viewBox={`0 0 ${w} ${h}`} style={{ width: "100%", height: "180px", display: "block" }}>
+      <polyline
+        fill="none"
+        stroke={up ? "#34d399" : "#f87171"}
+        strokeWidth="2.5"
+        points={pts}
+      />
+      <text x={pad} y={14} fill="#8ea1be" fontSize="11" fontFamily="JetBrains Mono">
+        High ${maxV.toFixed(2)}
+      </text>
+      <text x={pad} y={h - 3} fill="#8ea1be" fontSize="11" fontFamily="JetBrains Mono">
+        Low ${minV.toFixed(2)} ({bars[0].date} → {bars[bars.length - 1].date})
+      </text>
+    </svg>
+  );
+}
+
 export default function App() {
   const [backendMode, setBackendMode] = useState<BackendMode>("snapshot");
   const [version, setVersion] = useState("0.2.0");
@@ -180,6 +233,18 @@ export default function App() {
   // Tab 7: Narrative Diff & 8-K Events
   const [narrativeDiff, setNarrativeDiff] = useState<NarrativeDiff | null>(null);
   const [corpEvents, setCorpEvents] = useState<CorporateEvent[]>([]);
+
+  // Tab 8: Valuation & Form 4 Insiders
+  const [valuation, setValuation] = useState<ValuationResponse | null>(null);
+  const [insiders, setInsiders] = useState<InsiderFiling[]>([]);
+
+  // Tab 9: Comparative Q&A
+  const [compTickers, setCompTickers] = useState<string[]>(["AAPL", "MSFT", "META"]);
+  const [compQuery, setCompQuery] = useState(
+    "Compare AI infrastructure investments, operating margins, and key regulatory risks."
+  );
+  const [compResult, setCompResult] = useState<ComparativeQAResponse | null>(null);
+  const [compLoading, setCompLoading] = useState(false);
 
   // Boot: detect backend + load companies + eval summary
   useEffect(() => {
@@ -343,8 +408,38 @@ export default function App() {
         setCorpEvents(evs);
       });
     }
+    if (activeTab === "valuation") {
+      void Promise.all([
+        fetchValuation(ticker, fiscalYear, fiscalPeriod, asOf || undefined),
+        fetchInsiders(ticker, asOf || undefined),
+      ]).then(([val, ins]) => {
+        setValuation(val);
+        setInsiders(ins);
+      });
+    }
+    if (activeTab === "comparative" && !compResult) {
+      void runComparative();
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab, ticker, fiscalYear, fiscalPeriod, screenerSector, asOf]);
+
+  const runComparative = async () => {
+    if (compTickers.length < 2) return;
+    setCompLoading(true);
+    try {
+      const res = await fetchComparativeQA(compTickers, compQuery, asOf || undefined);
+      setCompResult(res);
+    } finally {
+      setCompLoading(false);
+    }
+  };
+
+  const toggleCompTicker = (tk: string) => {
+    setCompTickers((prev) => {
+      if (prev.includes(tk)) return prev.length > 2 ? prev.filter((x) => x !== tk) : prev;
+      return prev.length < 5 ? [...prev, tk] : prev;
+    });
+  };
 
   const selectedMetric = metricsData?.metrics[selectedMetricKey];
 
@@ -450,6 +545,8 @@ export default function App() {
             ["eval", "5. 115-Item Eval Scorecard"],
             ["screener", "6. Screener & Restatements"],
             ["diff", "7. Filing Diff & 8-K Events"],
+            ["valuation", "8. Valuation & Form 4"],
+            ["comparative", "9. Comparative Q&A"],
           ] as [TabKey, string][]
         ).map(([key, label]) => (
           <button
@@ -1284,6 +1381,205 @@ export default function App() {
               )}
             </div>
           </div>
+        </section>
+      )}
+
+      {activeTab === "valuation" && (
+        <section className="panel">
+          <div className="kpi-grid" style={{ marginBottom: 16 }}>
+            <div className="card">
+              <div className="kpi-label">Close Price ({valuation?.price_date || "—"})</div>
+              <div className="kpi-value">
+                {valuation?.close_price != null ? `$${valuation.close_price.toFixed(2)}` : "N/A"}
+              </div>
+              <div className="kpi-sub">Source: {valuation?.price_source || "—"}</div>
+            </div>
+            <div className="card">
+              <div className="kpi-label">Market Cap</div>
+              <div className="kpi-value">
+                {valuation?.market_cap != null
+                  ? `$${(valuation.market_cap / 1e12).toFixed(2)}T`
+                  : "N/A"}
+              </div>
+              <div className="kpi-sub">{valuation?.shares_source || "XBRL shares"}</div>
+            </div>
+            <div className="card">
+              <div className="kpi-label">P/E Ratio</div>
+              <div className="kpi-value">
+                {valuation?.pe_ratio != null ? `${valuation.pe_ratio.toFixed(1)}x` : "N/A"}
+              </div>
+              <div className="kpi-sub">
+                EV/Rev:{" "}
+                {valuation?.ev_to_revenue != null ? `${valuation.ev_to_revenue.toFixed(1)}x` : "—"}
+              </div>
+            </div>
+            <div className="card">
+              <div className="kpi-label">FCF Yield</div>
+              <div className="kpi-value">
+                {valuation?.fcf_yield != null
+                  ? `${(valuation.fcf_yield * 100).toFixed(2)}%`
+                  : "N/A"}
+              </div>
+              <div className="kpi-sub">
+                T+5 Reaction:{" "}
+                {valuation?.filing_reaction?.t5_ret != null
+                  ? `${(valuation.filing_reaction.t5_ret * 100).toFixed(1)}%`
+                  : "—"}
+              </div>
+            </div>
+          </div>
+
+          <div className="split-2">
+            <div className="card">
+              <h3 style={{ marginTop: 0 }}>Daily EOD Close History ({ticker})</h3>
+              <PriceChartSvg bars={valuation?.recent_bars || []} />
+            </div>
+
+            <div className="card">
+              <h3 style={{ marginTop: 0 }}>
+                SEC Form 4 Insider Filings ({ticker} · {insiders.length})
+              </h3>
+              {insiders.length === 0 ? (
+                <p style={{ fontSize: 13, color: "var(--muted)" }}>
+                  No Form 4 filings within active as_of cutoff.
+                </p>
+              ) : (
+                insiders.slice(0, 6).map((f) => (
+                  <div key={f.accession} className="chunk-card">
+                    <div className="chunk-meta">
+                      <span style={{ color: "var(--accent)" }}>
+                        {f.form} · filed {f.filed_date}
+                      </span>
+                      <a href={f.source_url} target="_blank" rel="noreferrer">
+                        SEC XML ↗
+                      </a>
+                    </div>
+                    <div className="chunk-meta" style={{ marginBottom: 0 }}>
+                      <span>Tx Date: {f.transaction_date || "—"}</span>
+                      <span>{f.accession}</span>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </section>
+      )}
+
+      {activeTab === "comparative" && (
+        <section className="panel">
+          <div className="card" style={{ marginBottom: 16 }}>
+            <h3 style={{ marginTop: 0 }}>Cross-Company Comparative Q&A</h3>
+            <div className="btn-row" style={{ marginBottom: 12 }}>
+              {companies.map((c) => (
+                <button
+                  key={c.ticker}
+                  className={`tab-btn ${compTickers.includes(c.ticker) ? "active" : ""}`}
+                  style={{ padding: "5px 10px", fontSize: 12 }}
+                  onClick={() => toggleCompTicker(c.ticker)}
+                >
+                  {c.ticker}
+                </button>
+              ))}
+            </div>
+            <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+              <input
+                style={{
+                  flex: 1,
+                  minWidth: 260,
+                  background: "var(--bg)",
+                  color: "var(--text)",
+                  border: "1px solid var(--border)",
+                  borderRadius: 8,
+                  padding: "9px 12px",
+                }}
+                value={compQuery}
+                onChange={(e) => setCompQuery(e.target.value)}
+              />
+              <button
+                className="btn"
+                onClick={() => void runComparative()}
+                disabled={compLoading}
+              >
+                {compLoading ? "Synthesizing..." : `Compare (${compTickers.length} Issuers)`}
+              </button>
+            </div>
+          </div>
+
+          {compResult && (
+            <div className="split-2">
+              <div className="card">
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    marginBottom: 10,
+                  }}
+                >
+                  <h4 style={{ margin: 0, color: "var(--accent)" }}>Validated Synthesis</h4>
+                  <span className={`pill ${compResult.validation.is_valid ? "green" : "red"}`}>
+                    {compResult.validation.is_valid ? "VALIDATED" : "FLAGGED"}
+                  </span>
+                </div>
+                <p style={{ fontSize: 14 }}>{compResult.report.headline}</p>
+                {compResult.report.drivers.map((d, i) => (
+                  <div key={i} className="chunk-card">
+                    <p className="chunk-text">{d.claim}</p>
+                  </div>
+                ))}
+                <div className="table-wrap" style={{ marginTop: 12 }}>
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Ticker</th>
+                        <th>Revenue</th>
+                        <th>Op Margin</th>
+                        <th>FCF</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {compResult.comparison_table.map((r) => (
+                        <tr key={r.ticker}>
+                          <td className="mono">{r.ticker}</td>
+                          <td className="mono">
+                            {r.revenue != null ? `$${(r.revenue / 1e9).toFixed(1)}B` : "—"}
+                          </td>
+                          <td className="mono">
+                            {r.operating_margin != null
+                              ? `${(r.operating_margin * 100).toFixed(1)}%`
+                              : "—"}
+                          </td>
+                          <td className="mono">
+                            {r.free_cash_flow != null
+                              ? `$${(r.free_cash_flow / 1e9).toFixed(1)}B`
+                              : "—"}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div className="card">
+                <h4 style={{ marginTop: 0 }}>
+                  Cross-Issuer Retrieved Passages ({compResult.sources.length})
+                </h4>
+                {compResult.sources.map((s) => (
+                  <div key={s.chunk_id} className="chunk-card">
+                    <div className="chunk-meta">
+                      <span style={{ color: "var(--accent)" }}>
+                        {s.ticker} · {s.section}
+                      </span>
+                      <span>filed {s.filed_date}</span>
+                    </div>
+                    <p className="chunk-text">{s.content.slice(0, 260)}…</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </section>
       )}
 
