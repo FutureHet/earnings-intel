@@ -13,12 +13,13 @@ from earnings_intel.retrieval.search import RetrievalConfig, RetrievedChunk
 from earnings_intel.xbrl.metrics import MetricValue, PeriodMetrics
 from eval.metrics import (
     citation_precision_recall,
+    llm_judge_claim_faithfulness,
     mean_reciprocal_rank,
     numeric_accuracy,
     recall_at_k,
     rule_based_claim_faithfulness,
 )
-from eval.run_eval import check_regression_gate, load_golden_items
+from eval.run_eval import check_regression_gate, evaluate_suite, load_golden_items
 
 
 def _sample_metrics() -> PeriodMetrics:
@@ -147,3 +148,19 @@ def test_eval_metrics_and_regression_gate(tmp_path: Path) -> None:
     assert check_regression_gate({"validator_catch_rate": 1.0}, baseline) == []
     failures = check_regression_gate({"validator_catch_rate": 0.90}, baseline)
     assert len(failures) == 1 and "regressed" in failures[0]
+
+
+def test_llm_judge_and_recorded_sec_golden_suite() -> None:
+    judge_true = FakeLLM(override_response='{"faithful": true}')
+    judge_false = FakeLLM(override_response='{"faithful": false}')
+    assert llm_judge_claim_faithfulness("Revenue grew", ["Revenue grew 15%"], judge_true) is True
+    assert llm_judge_claim_faithfulness("Revenue grew", ["Unrelated text"], judge_false) is False
+    assert llm_judge_claim_faithfulness("Revenue grew", [], judge_true) is False
+
+    golden_dir = Path("eval/golden")
+    baseline_path = Path("eval/baseline.json")
+    results = evaluate_suite(golden_dir, verified_only=True, use_stub_models=True)
+    assert results["items_evaluated"] >= 100
+    assert results["numeric_accuracy"] == 1.0
+    assert results["validator_catch_rate"] == 1.0
+    assert check_regression_gate(results, baseline_path) == []

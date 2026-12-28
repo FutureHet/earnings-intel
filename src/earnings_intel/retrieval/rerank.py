@@ -6,6 +6,51 @@ import re
 from typing import Protocol
 
 _WORD_RE = re.compile(r"[a-z0-9]+")
+_QUERY_STOPWORDS = frozenset(
+    {
+        "a",
+        "about",
+        "affect",
+        "and",
+        "are",
+        "as",
+        "at",
+        "by",
+        "compared",
+        "describe",
+        "did",
+        "disclose",
+        "disclosures",
+        "do",
+        "does",
+        "drive",
+        "drove",
+        "during",
+        "explain",
+        "fiscal",
+        "for",
+        "from",
+        "how",
+        "in",
+        "into",
+        "is",
+        "of",
+        "on",
+        "or",
+        "regarding",
+        "summarize",
+        "that",
+        "the",
+        "their",
+        "to",
+        "was",
+        "were",
+        "what",
+        "which",
+        "why",
+        "with",
+    }
+)
 
 
 class Reranker(Protocol):
@@ -16,23 +61,39 @@ class Reranker(Protocol):
 
 
 class LexicalOverlapReranker:
-    """Fast deterministic reranker stub for CI/unit tests (NOT for production eval)."""
+    """Fast deterministic content-term & bigram reranker stub for CI/unit tests."""
 
     def score(self, query: str, passages: list[str]) -> list[float]:
-        q_terms = set(_WORD_RE.findall(query.lower()))
+        raw_q = _WORD_RE.findall(query.lower())
+        content_q = [t for t in raw_q if t not in _QUERY_STOPWORDS and len(t) > 1]
+        q_terms = set(content_q or raw_q)
         if not q_terms:
             return [0.0] * len(passages)
+        q_bigrams = (
+            {(content_q[i], content_q[i + 1]) for i in range(len(content_q) - 1)}
+            if len(content_q) >= 2
+            else set()
+        )
+
         out: list[float] = []
         for text in passages:
-            d_terms = _WORD_RE.findall(text.lower())
-            if not d_terms:
+            d_raw = _WORD_RE.findall(text.lower())
+            if not d_raw:
                 out.append(0.0)
                 continue
-            d_set = set(d_terms)
+            d_set = set(d_raw)
             overlap = len(q_terms & d_set) / len(q_terms)
-            # Small bonus for exact phrase match
+            d_content = [t for t in d_raw if t not in _QUERY_STOPWORDS and len(t) > 1]
+            d_bigrams = (
+                {(d_content[i], d_content[i + 1]) for i in range(len(d_content) - 1)}
+                if len(d_content) >= 2
+                else set()
+            )
+            bigram_bonus = (
+                0.20 * (len(q_bigrams & d_bigrams) / len(q_bigrams)) if q_bigrams else 0.0
+            )
             phrase_bonus = 0.25 if query.lower().strip() in text.lower() else 0.0
-            out.append(round(overlap + phrase_bonus, 6))
+            out.append(round(overlap + bigram_bonus + phrase_bonus, 6))
         return out
 
 

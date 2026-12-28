@@ -2,11 +2,64 @@
 
 from __future__ import annotations
 
+import json
 import math
+import re
 from collections.abc import Sequence
 
 from earnings_intel.analysis.schemas import ReportPayload
 from earnings_intel.analysis.validator import validate_report
+from earnings_intel.llm.base import LLMClient
+
+_WORD_RE = re.compile(r"[a-z0-9]+")
+_STOPWORDS = frozenset(
+    {
+        "about",
+        "across",
+        "after",
+        "also",
+        "amid",
+        "attributed",
+        "because",
+        "between",
+        "company",
+        "compared",
+        "continued",
+        "disclosed",
+        "driven",
+        "during",
+        "filing",
+        "filings",
+        "fiscal",
+        "from",
+        "into",
+        "management",
+        "noted",
+        "other",
+        "over",
+        "period",
+        "primarily",
+        "quarter",
+        "reflect",
+        "reflecting",
+        "remain",
+        "reported",
+        "results",
+        "supported",
+        "that",
+        "their",
+        "there",
+        "these",
+        "this",
+        "through",
+        "under",
+        "were",
+        "which",
+        "while",
+        "with",
+        "year",
+    }
+)
 
 
 def numeric_accuracy(
@@ -84,13 +137,43 @@ def rule_based_claim_faithfulness(
     evidence_passages: Sequence[str],
     min_token_overlap: float = 0.25,
 ) -> bool:
-    """Deterministic lexical grounding check requiring non-trivial token overlap."""
-    claim_tokens = {tok.lower() for tok in claim.split() if len(tok) > 3}
+    """Deterministic lexical grounding check requiring non-trivial content-token overlap."""
+    raw_tokens = [tok for tok in _WORD_RE.findall(claim.lower()) if len(tok) > 3]
+    claim_tokens = {tok for tok in raw_tokens if tok not in _STOPWORDS}
     if not claim_tokens:
-        return True
-    evidence_tokens = {tok.lower() for p in evidence_passages for tok in p.split() if len(tok) > 3}
+        return bool(evidence_passages)
+    evidence_tokens = {
+        tok
+        for p in evidence_passages
+        for tok in _WORD_RE.findall(p.lower())
+        if len(tok) > 3 and tok not in _STOPWORDS
+    }
     overlap = len(claim_tokens & evidence_tokens) / len(claim_tokens)
     return overlap >= min_token_overlap
+
+
+def llm_judge_claim_faithfulness(
+    claim: str,
+    evidence_passages: Sequence[str],
+    llm_client: LLMClient,
+) -> bool:
+    """Optional LLM-as-a-judge entailment check behind ``--llm-judge`` flag."""
+    if not evidence_passages:
+        return False
+    sys_prompt = (
+        "You evaluate whether a financial claim is entailed by cited SEC filing passages. "
+        'Reply ONLY with JSON: {"faithful": true} or {"faithful": false}.'
+    )
+    joined = "\n---\n".join(evidence_passages)
+    user_prompt = f"CLAIM:\n{claim}\n\nEVIDENCE:\n{joined}"
+    resp = llm_client.generate(sys_prompt, user_prompt)
+    try:
+        parsed = json.loads(resp.text)
+        if isinstance(parsed, dict) and "faithful" in parsed:
+            return bool(parsed["faithful"])
+    except json.JSONDecodeError:
+        pass
+    return rule_based_claim_faithfulness(claim, evidence_passages)
 
 
 def validator_catch_rate(

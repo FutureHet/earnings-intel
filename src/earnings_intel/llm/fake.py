@@ -7,8 +7,28 @@ import re
 
 from earnings_intel.llm.base import LLMResponse
 
+_CHUNK_BLOCK_RE = re.compile(
+    r"\[CHUNK:\s*([^\]]+)\]\s*\(section=([^,\)]+)[^\)]*\)\n([^\[]*)",
+    re.MULTILINE,
+)
 _CHUNK_ID_RE = re.compile(r"\[CHUNK:\s*([^\]]+)\]")
 _METRIC_LINE_RE = re.compile(r"^([a-z0-9_]+):\s*(-?[0-9]+(?:\.[0-9]+)?)\s*(.*)$")
+_ALPHA_WORD_RE = re.compile(r"\b[A-Za-z][A-Za-z\-]{3,}\b")
+_ADVISORY_TERMS = frozenset({"buy", "sell", "hold", "overweight", "underweight", "outperform"})
+
+
+def _grounded_keywords(passage: str, limit: int = 8) -> str:
+    seen: set[str] = set()
+    words: list[str] = []
+    for w in _ALPHA_WORD_RE.findall(passage):
+        low = w.lower()
+        if low in _ADVISORY_TERMS or low in seen:
+            continue
+        seen.add(low)
+        words.append(w)
+        if len(words) >= limit:
+            break
+    return " ".join(words)
 
 
 class FakeLLM:
@@ -32,30 +52,44 @@ class FakeLLM:
                 estimated_cost_usd=0.0,
             )
 
-        chunk_ids = _CHUNK_ID_RE.findall(user_prompt)
+        blocks = [
+            (m.group(1).strip(), m.group(2).strip(), m.group(3).strip())
+            for m in _CHUNK_BLOCK_RE.finditer(user_prompt)
+        ]
+        chunk_ids = [b[0] for b in blocks] or [c.strip() for c in _CHUNK_ID_RE.findall(user_prompt)]
+        passage_map = {b[0]: b[2] for b in blocks}
+
         metric_lines: list[tuple[str, str]] = []
         for line in user_prompt.splitlines():
             m = _METRIC_LINE_RE.match(line.strip())
             if m:
                 metric_lines.append((m.group(1), m.group(2)))
 
-        primary_citation = [chunk_ids[0].strip()] if chunk_ids else []
-        risk_citation = [chunk_ids[-1].strip()] if chunk_ids else []
+        primary_id = chunk_ids[0] if chunk_ids else ""
+        primary_citation = [primary_id] if primary_id else []
+        primary_terms = _grounded_keywords(passage_map.get(primary_id, ""))
+
+        risk_blocks = [b for b in blocks if "risk" in b[1].lower()]
+        risk_id = risk_blocks[0][0] if risk_blocks else primary_id
+        risk_citation = [risk_id] if risk_id else []
+        risk_terms = _grounded_keywords(passage_map.get(risk_id, ""))
 
         drivers = []
         if metric_lines:
             name, val = metric_lines[0]
+            suffix = f" ({primary_terms})" if primary_terms else ""
             drivers.append(
                 {
-                    "claim": f"Reported {name} of {val} supported by filing disclosures.",
+                    "claim": f"Reported {name} of {val} in filing disclosures{suffix}.",
                     "metric_refs": [name],
                     "citations": primary_citation,
                 }
             )
         elif primary_citation:
+            suffix = f": {primary_terms}" if primary_terms else ""
             drivers.append(
                 {
-                    "claim": "Operating performance drivers reflect disclosed filing commentary.",
+                    "claim": f"Operating performance reflects filing disclosures{suffix}.",
                     "metric_refs": [],
                     "citations": primary_citation,
                 }
@@ -63,11 +97,10 @@ class FakeLLM:
 
         risks = []
         if risk_citation:
+            suffix = f": {risk_terms}" if risk_terms else ""
             risks.append(
                 {
-                    "claim": (
-                        "Key disclosed operational and macro risks remain noted in the filing."
-                    ),
+                    "claim": f"Disclosed operational and regulatory risk factors noted{suffix}.",
                     "citations": risk_citation,
                 }
             )
