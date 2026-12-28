@@ -21,6 +21,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from earnings_intel import DISCLAIMER, __version__
+from earnings_intel.analysis.diff import compute_narrative_diff, detect_restatements
 from earnings_intel.analysis.report import generate_report
 from earnings_intel.analysis.schemas import ReportPayload
 from earnings_intel.analysis.validator import validate_report
@@ -29,6 +30,7 @@ from earnings_intel.db.models import Company, FilingChunk, XbrlFact
 from earnings_intel.db.session import get_session
 from earnings_intel.db.snapshot import CompanySummary, SnapshotStore
 from earnings_intel.ingest.embed import build_embedder
+from earnings_intel.ingest.pipeline import ingest_company
 from earnings_intel.llm import (
     AnthropicClient,
     FakeLLM,
@@ -44,6 +46,8 @@ from earnings_intel.retrieval.search import (
     RetrievedChunk,
     hybrid_search_db,
 )
+from earnings_intel.sources.edgar import EdgarAdapter
+from earnings_intel.sources.events import EdgarEventsAdapter
 from earnings_intel.xbrl.facts import FactRecord
 from earnings_intel.xbrl.metrics import compute_period_metrics, load_metric_mappings
 
@@ -74,6 +78,12 @@ class ValidateRequest(BaseModel):
     allowed_values: list[float] = Field(default_factory=list)
     valid_chunk_ids: list[str] = Field(default_factory=list)
     rel_tol: float = Field(default=0.005, ge=0.0, le=0.1)
+
+
+class IngestRequest(BaseModel):
+    ticker: str = Field(min_length=1, max_length=16)
+    max_filings: int = Field(default=4, ge=1, le=20)
+    sector: str | None = None
 
 
 def _build_llm(settings: Settings, provider_override: str | None = None) -> LLMClient:
@@ -591,6 +601,213 @@ def create_app() -> FastAPI:
             },
             "disclaimer": DISCLAIMER,
         }
+
+    @application.get("/v1/events")
+    def get_corporate_events(
+        ticker: str = Query(..., min_length=1, max_length=16),
+        as_of: date | None = Query(default=None),
+        limit: int = Query(default=10, ge=1, le=30),
+    ) -> dict[str, Any]:
+        cached_events = snapshot.get_events(ticker, as_of=as_of, limit=limit)
+        if cached_events:
+            return {
+                "ticker": ticker.upper(),
+                "source": "snapshot",
+                "count": len(cached_events),
+                "events": cached_events,
+                "disclaimer": DISCLAIMER,
+            }
+        adapter = EdgarAdapter(
+            user_agent=settings.sec_user_agent,
+            cache_dir=settings.sec_cache_dir,
+            max_rps=settings.sec_max_rps,
+            timeout_seconds=settings.sec_timeout_seconds,
+            max_retries=settings.sec_max_retries,
+        )
+        try:
+            events = EdgarEventsAdapter(adapter).list_events(ticker, as_of=as_of, limit=limit)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=503,
+                detail=f"Unable to fetch 8-K events for {ticker.upper()}: {exc}",
+            ) from exc
+        return {
+            "ticker": ticker.upper(),
+            "source": "edgar",
+            "count": len(events),
+            "events": [e.to_dict() for e in events],
+            "disclaimer": DISCLAIMER,
+        }
+
+    @application.get("/v1/restatements")
+    def get_restatements(
+        ticker: str = Query(..., min_length=1, max_length=16),
+        as_of: date | None = Query(default=None),
+        session: Session = Depends(get_session),
+    ) -> dict[str, Any]:
+        cik, facts, backend = _load_facts(settings, session, snapshot, ticker)
+        findings = detect_restatements(ticker, facts, as_of=as_of)
+        return {
+            "ticker": ticker.upper(),
+            "cik": cik,
+            "backend": backend,
+            "count": len(findings),
+            "restatements": [f.to_dict() for f in findings],
+            "disclaimer": DISCLAIMER,
+        }
+
+    @application.get("/v1/diff")
+    def get_narrative_diff(
+        ticker: str = Query(..., min_length=1, max_length=16),
+        section: str = Query(default="item_1a_risk_factors"),
+        as_of: date | None = Query(default=None),
+        session: Session = Depends(get_session),
+    ) -> dict[str, Any]:
+        if _use_snapshot_backend(settings, session, snapshot):
+            raw_chunks = snapshot.get_chunks(ticker, section=section, as_of=as_of)
+            chunk_tuples = [
+                (c.filed_date, c.fiscal_year, c.fiscal_period, c.is_table, c.content)
+                for c in raw_chunks
+            ]
+            backend = "snapshot"
+        else:
+            stmt = select(FilingChunk).where(
+                FilingChunk.ticker == ticker.upper(),
+                FilingChunk.section == section,
+            )
+            if as_of is not None:
+                stmt = stmt.where(FilingChunk.filed_date <= as_of)
+            rows = session.scalars(stmt).all()
+            chunk_tuples = [
+                (r.filed_date, r.fiscal_year, r.fiscal_period, r.is_table, r.content) for r in rows
+            ]
+            backend = "postgres"
+
+        by_period: dict[tuple[date, int, str], list[str]] = {}
+        for filed_dt, fy, fp, is_tbl, content in chunk_tuples:
+            if is_tbl:
+                continue
+            by_period.setdefault((filed_dt, fy, fp), []).append(content)
+        ordered = sorted(by_period.items(), key=lambda item: item[0], reverse=True)
+        if len(ordered) < 2:
+            return {
+                "ticker": ticker.upper(),
+                "section": section,
+                "backend": backend,
+                "available_periods": [f"FY{k[1]}-{k[2]}" for k, _ in ordered],
+                "diff": None,
+                "note": "At least two filings with matching sections are required for diffing.",
+                "disclaimer": DISCLAIMER,
+            }
+        (cur_key, cur_texts), (base_key, base_texts) = ordered[0], ordered[1]
+        diff = compute_narrative_diff(
+            ticker=ticker,
+            section=section,
+            current_period=f"FY{cur_key[1]}-{cur_key[2]}",
+            baseline_period=f"FY{base_key[1]}-{base_key[2]}",
+            current_texts=cur_texts,
+            baseline_texts=base_texts,
+        )
+        return {
+            "ticker": ticker.upper(),
+            "section": section,
+            "backend": backend,
+            "diff": diff.to_dict(),
+            "disclaimer": DISCLAIMER,
+        }
+
+    @application.get("/v1/screener")
+    def screen_companies(
+        sector: str | None = Query(default=None),
+        min_revenue_yoy: float | None = Query(default=None),
+        min_operating_margin: float | None = Query(default=None),
+        as_of: date | None = Query(default=None),
+        session: Session = Depends(get_session),
+    ) -> dict[str, Any]:
+        use_snap = _use_snapshot_backend(settings, session, snapshot)
+        companies = snapshot.list_companies() if use_snap else _list_companies_from_db(session)
+        backend = "snapshot" if use_snap else "postgres"
+        mappings = load_metric_mappings(settings.xbrl_mappings_path)
+
+        rows_out: list[dict[str, Any]] = []
+        for comp in companies:
+            if sector and (comp.sector or "").lower() != sector.lower():
+                continue
+            fy_periods = [p for p in comp.periods if p["fiscal_period"] == "FY"]
+            target = fy_periods[0] if fy_periods else (comp.periods[0] if comp.periods else None)
+            if target is None:
+                continue
+            cik, facts, _ = _load_facts(settings, session, snapshot, comp.ticker)
+            pm = compute_period_metrics(
+                ticker=comp.ticker,
+                cik=cik,
+                facts=facts,
+                fiscal_year=int(target["fiscal_year"]),
+                fiscal_period=str(target["fiscal_period"]),
+                mappings=mappings,
+                as_of=as_of,
+            )
+            rev_yoy = pm.metrics["revenue_yoy"].value
+            op_margin = pm.metrics["operating_margin"].value
+            if min_revenue_yoy is not None and (rev_yoy is None or rev_yoy < min_revenue_yoy):
+                continue
+            if min_operating_margin is not None and (
+                op_margin is None or op_margin < min_operating_margin
+            ):
+                continue
+            rows_out.append(
+                {
+                    "ticker": comp.ticker,
+                    "cik": comp.cik,
+                    "sector": comp.sector,
+                    "period": pm.period_label,
+                    "revenue": pm.metrics["revenue"].value,
+                    "revenue_yoy": rev_yoy,
+                    "operating_margin": op_margin,
+                    "net_margin": pm.metrics["net_margin"].value,
+                    "free_cash_flow": pm.metrics["free_cash_flow"].value,
+                    "diluted_eps": pm.metrics["diluted_eps"].value,
+                }
+            )
+        rows_out.sort(key=lambda r: float(r["revenue"] or 0.0), reverse=True)
+        return {
+            "backend": backend,
+            "count": len(rows_out),
+            "results": rows_out,
+            "disclaimer": DISCLAIMER,
+        }
+
+    @application.post("/v1/ingest")
+    def trigger_live_ingest(
+        req: IngestRequest,
+        session: Session = Depends(get_session),
+    ) -> dict[str, Any]:
+        if not settings.allow_live_ingest:
+            raise HTTPException(
+                status_code=403,
+                detail="Live ingestion is disabled (set ALLOW_LIVE_INGEST=true to enable).",
+            )
+        adapter = EdgarAdapter(
+            user_agent=settings.sec_user_agent,
+            cache_dir=settings.sec_cache_dir,
+            max_rps=settings.sec_max_rps,
+            timeout_seconds=settings.sec_timeout_seconds,
+            max_retries=settings.sec_max_retries,
+        )
+        embedder = build_embedder(
+            model_name=settings.embedding_model,
+            dim=settings.embedding_dim,
+            use_stub=settings.use_stub_models,
+        )
+        report = ingest_company(
+            session=session,
+            adapter=adapter,
+            embedder=embedder,
+            ticker=req.ticker,
+            max_filings=req.max_filings,
+            sector=req.sector,
+        )
+        return {"status": "ingested", "report": report.__dict__, "disclaimer": DISCLAIMER}
 
     # Serve built React SPA when frontend/dist exists (single-container full-stack hosting)
     dist_dir = settings.frontend_dist_dir

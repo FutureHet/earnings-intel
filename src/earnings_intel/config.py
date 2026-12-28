@@ -37,6 +37,7 @@ class Settings(BaseSettings):
     eval_golden_dir: Path = Field(default=Path("eval/golden"))
     frontend_dist_dir: Path = Field(default=Path("frontend/dist"))
     cors_origins: str = Field(default="*")
+    allow_live_ingest: bool = Field(default=False)
 
     # Config paths
     xbrl_mappings_path: Path = Field(default=Path("config/xbrl_mappings.yaml"))

@@ -57,6 +57,7 @@ class SnapshotStore:
         self._seed_meta = seed_metadata or {}
         self._facts_by_ticker: dict[str, tuple[str, list[FactRecord]]] = {}
         self._chunks: list[ChunkRecord] = []
+        self._events_by_ticker: dict[str, list[dict[str, Any]]] = {}
         self._embeddings: dict[str, list[float]] | None = None
         self._lock = threading.Lock()
         self._load()
@@ -105,6 +106,9 @@ class SnapshotStore:
             )
             for c in raw.get("chunks", [])
         ]
+        for ticker, ev_list in raw.get("events", {}).items():
+            if isinstance(ev_list, list):
+                self._events_by_ticker[ticker.upper()] = list(ev_list)
 
     @property
     def is_loaded(self) -> bool:
@@ -112,6 +116,43 @@ class SnapshotStore:
 
     def get_company_facts(self, ticker: str) -> tuple[str, list[FactRecord]] | None:
         return self._facts_by_ticker.get(ticker.upper())
+
+    def get_chunks(
+        self,
+        ticker: str,
+        *,
+        section: str | None = None,
+        as_of: date | None = None,
+    ) -> list[ChunkRecord]:
+        tk = ticker.upper()
+        out: list[ChunkRecord] = []
+        for c in self._chunks:
+            if c.ticker != tk:
+                continue
+            if section and c.section != section:
+                continue
+            if as_of is not None and c.filed_date > as_of:
+                continue
+            out.append(c)
+        return out
+
+    def get_events(
+        self,
+        ticker: str,
+        *,
+        as_of: date | None = None,
+        limit: int = 12,
+    ) -> list[dict[str, Any]]:
+        rows = self._events_by_ticker.get(ticker.upper(), [])
+        filtered: list[dict[str, Any]] = []
+        for ev in rows:
+            filed_str = str(ev.get("filed_date", ""))
+            if as_of is not None and filed_str and date.fromisoformat(filed_str) > as_of:
+                continue
+            filtered.append(ev)
+            if len(filtered) >= limit:
+                break
+        return filtered
 
     def list_companies(self) -> list[CompanySummary]:
         chunks_by_ticker: dict[str, list[ChunkRecord]] = {}
