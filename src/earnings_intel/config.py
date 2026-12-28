@@ -51,10 +51,13 @@ class Settings(BaseSettings):
     retrieval_final_top_k: int = Field(default=8, ge=1)
 
     # LLM configuration
-    llm_provider: Literal["fake", "anthropic", "ollama"] = Field(default="fake")
+    llm_provider: Literal["fake", "anthropic", "openai", "ollama"] = Field(default="fake")
     llm_model: str = Field(default="claude-sonnet-4-20250514")
     anthropic_api_key: str = Field(default="")
     anthropic_base_url: str = Field(default="https://api.anthropic.com")
+    openai_api_key: str = Field(default="")
+    openai_base_url: str = Field(default="https://api.openai.com/v1")
+    openai_model: str = Field(default="gpt-4o-mini")
     ollama_base_url: str = Field(default="http://localhost:11434")
     ollama_model: str = Field(default="llama3.1:8b")
 

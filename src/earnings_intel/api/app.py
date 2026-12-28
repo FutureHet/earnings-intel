@@ -19,7 +19,13 @@ from earnings_intel.config import Settings, get_settings
 from earnings_intel.db.models import Company, XbrlFact
 from earnings_intel.db.session import get_session
 from earnings_intel.ingest.embed import build_embedder
-from earnings_intel.llm import AnthropicClient, FakeLLM, LLMClient, OllamaClient
+from earnings_intel.llm import (
+    AnthropicClient,
+    FakeLLM,
+    LLMClient,
+    OllamaClient,
+    OpenAICompatibleClient,
+)
 from earnings_intel.logging_utils import configure_logging, request_id_var
 from earnings_intel.retrieval.rerank import build_reranker
 from earnings_intel.retrieval.search import RetrievalConfig, RetrievalFilters, hybrid_search_db
@@ -53,6 +59,12 @@ def _build_llm(settings: Settings) -> LLMClient:
             api_key=settings.anthropic_api_key,
             model=settings.llm_model,
             base_url=settings.anthropic_base_url,
+        )
+    if settings.llm_provider == "openai":
+        return OpenAICompatibleClient(
+            api_key=settings.openai_api_key,
+            model=settings.openai_model,
+            base_url=settings.openai_base_url,
         )
     if settings.llm_provider == "ollama":
         return OllamaClient(

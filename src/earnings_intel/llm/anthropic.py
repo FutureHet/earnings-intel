@@ -21,6 +21,7 @@ class AnthropicClient:
         base_url: str = "https://api.anthropic.com",
         timeout_seconds: float = 60.0,
         max_tokens: int = 1200,
+        transport: httpx.BaseTransport | None = None,
     ) -> None:
         if not api_key:
             raise ValueError("ANTHROPIC_API_KEY is required when LLM_PROVIDER=anthropic")
@@ -29,6 +30,7 @@ class AnthropicClient:
         self._base_url = base_url.rstrip("/")
         self._timeout = timeout_seconds
         self._max_tokens = max_tokens
+        self._transport = transport
 
     def generate(self, system_prompt: str, user_prompt: str) -> LLMResponse:
         url = f"{self._base_url}/v1/messages"
@@ -44,7 +46,7 @@ class AnthropicClient:
             "system": system_prompt,
             "messages": [{"role": "user", "content": user_prompt}],
         }
-        with httpx.Client(timeout=self._timeout) as client:
+        with httpx.Client(timeout=self._timeout, transport=self._transport) as client:
             resp = client.post(url, headers=headers, json=body)
             resp.raise_for_status()
             data = resp.json()
