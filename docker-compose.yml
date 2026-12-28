@@ -24,6 +24,7 @@ services:
         required: false
     environment:
       DATABASE_URL: postgresql+psycopg://postgres:postgres@db:5432/earnings_intel
+      DATA_BACKEND: auto
       SEC_CACHE_DIR: /app/.cache/sec
     depends_on:
       db:
@@ -37,6 +38,19 @@ services:
       - sec_cache:/app/.cache/sec
     command: >
       sh -c "alembic upgrade head && uvicorn earnings_intel.api.app:app --host 0.0.0.0 --port 8000"
+
+  frontend:
+    image: node:22-slim
+    container_name: earnings-intel-frontend
+    profiles: ["dev"]
+    working_dir: /frontend
+    volumes:
+      - ./frontend:/frontend
+    ports:
+      - "5173:5173"
+    environment:
+      VITE_API_BASE_URL: http://localhost:8000
+    command: sh -c "npm ci && npm run dev -- --host 0.0.0.0"
 
 volumes:
   pgdata:

@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: earnings-intel
+    runtime: docker
+    plan: free
+    healthCheckPath: /healthz
+    envVars:
+      - key: DATA_BACKEND
+        value: auto
+      - key: USE_STUB_MODELS
+        value: "true"
+      - key: LLM_PROVIDER
+        value: fake
+      - key: CORS_ORIGINS
+        value: "*"
+      # Optional: paste a free Neon or Supabase Postgres + pgvector connection string
+      # (postgresql+psycopg://user:pass@host/db?sslmode=require) to enable full DB mode.
+      - key: DATABASE_URL
+        sync: false
+      - key: SEC_USER_AGENT
+        value: "earnings-intel-render admin@example.com"

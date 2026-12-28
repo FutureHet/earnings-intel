@@ -2,10 +2,14 @@
 
 [![CI](https://github.com/FutureHet/earnings-intel/actions/workflows/ci.yml/badge.svg)](https://github.com/FutureHet/earnings-intel/actions/workflows/ci.yml)
 [![Eval Regression Gate](https://github.com/FutureHet/earnings-intel/actions/workflows/eval.yml/badge.svg)](https://github.com/FutureHet/earnings-intel/actions/workflows/eval.yml)
+[![Pages UI](https://github.com/FutureHet/earnings-intel/actions/workflows/pages.yml/badge.svg)](https://futurehet.github.io/earnings-intel/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB.svg)](pyproject.toml)
 
-Point-in-time SEC filing intelligence combining **deterministic XBRL financial metrics**, **hybrid-retrieval RAG** over 10-K/10-Q filings, a **strict numeric & citation validator**, and a **regression-gated evaluation harness** verified across 115 golden items from 10 public issuers.
+Point-in-time SEC filing intelligence combining **deterministic XBRL financial metrics**, **hybrid-retrieval RAG** over 10-K/10-Q filings, a **strict numeric & citation validator**, a **regression-gated evaluation harness** (115 verified golden items across 10 issuers), and a **React + TypeScript full-stack web UI**.
+
+- **Interactive Demo UI:** https://futurehet.github.io/earnings-intel/
+- **Free Hosting Guide (GitHub Pages + Render + Neon/Supabase `pgvector`):** [docs/deployment.md](docs/deployment.md)
 
 > **Disclaimer:** Informational analysis of public SEC filings only. Not investment advice, financial guidance, or a recommendation to buy, sell, or hold any security.
 
@@ -67,10 +71,24 @@ make serve     # Starts FastAPI on http://localhost:8000 (OpenAPI docs at /docs)
 
 ## API Endpoints
 
-- `GET /healthz` — Service and database health check (`X-Request-ID` & `X-Elapsed-Ms` headers on all responses).
+- `GET /healthz` — Service, Postgres, and dual-mode `SnapshotStore` health check (`X-Request-ID` & `X-Elapsed-Ms` headers).
+- `GET /v1/companies` — Available SEC issuers, sectors, periods, and fact/chunk counts (`postgres` or `snapshot` backend).
 - `GET /v1/metrics?ticker=AAPL&fiscal_year=2026&fiscal_period=FY&as_of=2026-11-15` — Deterministic XBRL metrics with full provenance (`source_tag`, `accession`, `filed_date`, `derived`, `reason_code`).
-- `POST /v1/search` — Hybrid retrieval debugging with per-stage toggles (`use_dense`, `use_lexical`, `use_rerank`) and `as_of` point-in-time filtering.
+- `GET /v1/compare` — Multi-period or point-in-time (`as_of`) comparison returning per-metric deltas and restatement detection.
+- `POST /v1/search` & `POST /v1/search/ablate` — Hybrid retrieval debugging and 4-way side-by-side ablation (`dense-only`, `lexical-only`, `hybrid`, `hybrid+rerank`).
 - `POST /v1/reports` — Structured JSON report (`headline`, `drivers`, `risks`, `caveats`) plus `validation` findings, per-stage `timings_ms`, and token/cost accounting.
+- `POST /v1/validate` — Live deterministic numeric, citation, and non-advisory validator sandbox.
+- `GET /v1/eval/summary` — Live baseline, 4-way ablation table, and 115-item golden breakdown.
+
+## Local Full-Stack Dev (Zero Docker Required)
+
+```bash
+# Terminal 1: FastAPI backend (auto-loads 10-company SEC snapshot if Postgres is offline)
+make serve
+
+# Terminal 2: React + TypeScript Vite frontend (proxies /v1/* -> localhost:8000)
+make dev-frontend
+```
 
 ### Example `POST /v1/reports` Request & Response
 

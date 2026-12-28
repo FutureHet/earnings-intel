@@ -1,4 +1,4 @@
-.PHONY: setup seed ingest serve test lint eval migrate
+.PHONY: setup seed ingest serve dev-frontend build-frontend export-demo test lint eval migrate
 
 setup:
 	uv sync --all-extras
@@ -15,6 +15,15 @@ ingest:
 
 serve:
 	uv run uvicorn earnings_intel.api.app:app --host 0.0.0.0 --port 8000 --reload
+
+dev-frontend:
+	npm --prefix frontend run dev
+
+build-frontend:
+	npm --prefix frontend run build
+
+export-demo:
+	uv run python scripts/export_static_demo.py
 
 test:
 	uv run pytest --cov=earnings_intel --cov-report=term-missing -m "not live_sec"
