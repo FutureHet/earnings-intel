@@ -3,11 +3,15 @@ import type {
   BackendMode,
   CompanySummary,
   CompareResponse,
+  CorporateEvent,
   EvalSummaryResponse,
   MetricsResponse,
+  NarrativeDiff,
   ReportBody,
   ReportResponse,
+  RestatementFinding,
   RetrievedChunk,
+  ScreenerRow,
   ValidationFinding,
   ValidationResult,
 } from "./types";
@@ -19,6 +23,10 @@ interface StaticDemoBundle {
   metrics: Record<string, MetricsResponse>;
   reports: Record<string, ReportResponse>;
   chunks_by_ticker: Record<string, RetrievedChunk[]>;
+  events_by_ticker?: Record<string, CorporateEvent[]>;
+  restatements_by_ticker?: Record<string, RestatementFinding[]>;
+  diffs_by_ticker?: Record<string, NarrativeDiff>;
+  screener?: ScreenerRow[];
   eval_summary: EvalSummaryResponse;
   disclaimer: string;
 }
@@ -358,4 +366,73 @@ export async function fetchEvalSummary(): Promise<EvalSummaryResponse> {
   }
   const demo = await loadStaticDemo();
   return demo.eval_summary;
+}
+
+export async function fetchScreener(sector?: string, asOf?: string): Promise<ScreenerRow[]> {
+  if (detectedMode !== "static-preview") {
+    const params = new URLSearchParams();
+    if (sector) params.set("sector", sector);
+    if (asOf) params.set("as_of", asOf);
+    const resp = await fetch(`${API_BASE}/v1/screener?${params.toString()}`);
+    if (resp.ok) {
+      const data = await resp.json();
+      return data.results as ScreenerRow[];
+    }
+  }
+  const demo = await loadStaticDemo();
+  const rows = demo.screener || [];
+  return sector ? rows.filter((r) => (r.sector || "").toLowerCase() === sector.toLowerCase()) : rows;
+}
+
+export async function fetchRestatements(
+  ticker: string,
+  asOf?: string
+): Promise<RestatementFinding[]> {
+  if (detectedMode !== "static-preview") {
+    const params = new URLSearchParams({ ticker });
+    if (asOf) params.set("as_of", asOf);
+    const resp = await fetch(`${API_BASE}/v1/restatements?${params.toString()}`);
+    if (resp.ok) {
+      const data = await resp.json();
+      return data.restatements as RestatementFinding[];
+    }
+  }
+  const demo = await loadStaticDemo();
+  return (demo.restatements_by_ticker || {})[ticker] || [];
+}
+
+export async function fetchNarrativeDiff(
+  ticker: string,
+  section = "item_1a_risk_factors",
+  asOf?: string
+): Promise<NarrativeDiff | null> {
+  if (detectedMode !== "static-preview") {
+    const params = new URLSearchParams({ ticker, section });
+    if (asOf) params.set("as_of", asOf);
+    const resp = await fetch(`${API_BASE}/v1/diff?${params.toString()}`);
+    if (resp.ok) {
+      const data = await resp.json();
+      return (data.diff as NarrativeDiff | null) || null;
+    }
+  }
+  const demo = await loadStaticDemo();
+  return (demo.diffs_by_ticker || {})[ticker] || null;
+}
+
+export async function fetchCorporateEvents(
+  ticker: string,
+  asOf?: string
+): Promise<CorporateEvent[]> {
+  if (detectedMode !== "static-preview") {
+    const params = new URLSearchParams({ ticker, limit: "8" });
+    if (asOf) params.set("as_of", asOf);
+    const resp = await fetch(`${API_BASE}/v1/events?${params.toString()}`);
+    if (resp.ok) {
+      const data = await resp.json();
+      return data.events as CorporateEvent[];
+    }
+  }
+  const demo = await loadStaticDemo();
+  const list = (demo.events_by_ticker || {})[ticker] || [];
+  return asOf ? list.filter((e) => e.filed_date <= asOf) : list;
 }

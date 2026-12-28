@@ -4,9 +4,13 @@ import {
   fetchAblateSearch,
   fetchCompanies,
   fetchCompare,
+  fetchCorporateEvents,
   fetchEvalSummary,
   fetchMetrics,
+  fetchNarrativeDiff,
   fetchReport,
+  fetchRestatements,
+  fetchScreener,
   runLiveValidate,
 } from "./api";
 import type {
@@ -14,15 +18,19 @@ import type {
   BackendMode,
   CompanySummary,
   CompareResponse,
+  CorporateEvent,
   EvalSummaryResponse,
   MetricsResponse,
   MetricValue,
+  NarrativeDiff,
   ReportBody,
   ReportResponse,
+  RestatementFinding,
+  ScreenerRow,
   ValidationResult,
 } from "./types";
 
-type TabKey = "metrics" | "retrieval" | "report" | "validator" | "eval";
+type TabKey = "metrics" | "retrieval" | "report" | "validator" | "eval" | "screener" | "diff";
 
 const HEADLINE_METRICS = [
   { key: "revenue", label: "Revenue", yoyKey: "revenue_yoy" },
@@ -163,6 +171,15 @@ export default function App() {
 
   // Tab 5: Eval Scorecard
   const [evalSummary, setEvalSummary] = useState<EvalSummaryResponse | null>(null);
+
+  // Tab 6: Screener & Restatements
+  const [screenerSector, setScreenerSector] = useState<string>("");
+  const [screenerRows, setScreenerRows] = useState<ScreenerRow[]>([]);
+  const [restatements, setRestatements] = useState<RestatementFinding[]>([]);
+
+  // Tab 7: Narrative Diff & 8-K Events
+  const [narrativeDiff, setNarrativeDiff] = useState<NarrativeDiff | null>(null);
+  const [corpEvents, setCorpEvents] = useState<CorporateEvent[]>([]);
 
   // Boot: detect backend + load companies + eval summary
   useEffect(() => {
@@ -308,8 +325,26 @@ export default function App() {
     if (activeTab === "validator" && !sandboxResult) {
       void runSandbox();
     }
+    if (activeTab === "screener") {
+      void Promise.all([
+        fetchScreener(screenerSector || undefined, asOf || undefined),
+        fetchRestatements(ticker, asOf || undefined),
+      ]).then(([rows, rest]) => {
+        setScreenerRows(rows);
+        setRestatements(rest);
+      });
+    }
+    if (activeTab === "diff") {
+      void Promise.all([
+        fetchNarrativeDiff(ticker, "item_1a_risk_factors", asOf || undefined),
+        fetchCorporateEvents(ticker, asOf || undefined),
+      ]).then(([d, evs]) => {
+        setNarrativeDiff(d);
+        setCorpEvents(evs);
+      });
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTab, ticker, fiscalYear, fiscalPeriod]);
+  }, [activeTab, ticker, fiscalYear, fiscalPeriod, screenerSector, asOf]);
 
   const selectedMetric = metricsData?.metrics[selectedMetricKey];
 
@@ -413,6 +448,8 @@ export default function App() {
             ["report", "3. Grounded Report"],
             ["validator", "4. Validator Sandbox"],
             ["eval", "5. 115-Item Eval Scorecard"],
+            ["screener", "6. Screener & Restatements"],
+            ["diff", "7. Filing Diff & 8-K Events"],
           ] as [TabKey, string][]
         ).map(([key, label]) => (
           <button
@@ -999,6 +1036,252 @@ export default function App() {
                   ))}
                 </tbody>
               </table>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {activeTab === "screener" && (
+        <section className="panel">
+          <div className="card" style={{ marginBottom: 16 }}>
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                flexWrap: "wrap",
+                gap: 10,
+                marginBottom: 12,
+              }}
+            >
+              <div>
+                <h3 style={{ margin: 0 }}>Multi-Company XBRL Financial Screener</h3>
+                <p style={{ margin: "4px 0 0", fontSize: 12, color: "var(--muted)" }}>
+                  Click any issuer row to jump to its detailed provenance and filing intelligence.
+                </p>
+              </div>
+              <select
+                style={{
+                  background: "var(--bg)",
+                  color: "var(--text)",
+                  border: "1px solid var(--border)",
+                  borderRadius: 8,
+                  padding: "7px 12px",
+                }}
+                value={screenerSector}
+                onChange={(e) => setScreenerSector(e.target.value)}
+              >
+                <option value="">All Sectors</option>
+                <option value="technology">Technology</option>
+                <option value="semiconductors">Semiconductors</option>
+                <option value="retail">Retail</option>
+                <option value="consumer_cloud">Consumer Cloud</option>
+                <option value="healthcare">Healthcare</option>
+                <option value="financials">Financials</option>
+              </select>
+            </div>
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Ticker</th>
+                    <th>Sector</th>
+                    <th>Period</th>
+                    <th>Revenue</th>
+                    <th>Rev YoY</th>
+                    <th>Op Margin</th>
+                    <th>Net Margin</th>
+                    <th>Free Cash Flow</th>
+                    <th>Diluted EPS</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {screenerRows.map((row) => (
+                    <tr
+                      key={row.ticker}
+                      style={{ cursor: "pointer" }}
+                      onClick={() => {
+                        handleTickerChange(row.ticker);
+                        setActiveTab("metrics");
+                      }}
+                    >
+                      <td className="mono" style={{ color: "var(--accent)", fontWeight: 600 }}>
+                        {row.ticker}
+                      </td>
+                      <td>{row.sector || "—"}</td>
+                      <td className="mono">{row.period}</td>
+                      <td className="mono">
+                        {row.revenue != null ? `$${(row.revenue / 1e9).toFixed(2)}B` : "—"}
+                      </td>
+                      <td
+                        className={`mono ${
+                          row.revenue_yoy != null ? (row.revenue_yoy >= 0 ? "pos" : "neg") : ""
+                        }`}
+                      >
+                        {row.revenue_yoy != null
+                          ? `${row.revenue_yoy >= 0 ? "+" : ""}${(row.revenue_yoy * 100).toFixed(1)}%`
+                          : "—"}
+                      </td>
+                      <td className="mono">
+                        {row.operating_margin != null
+                          ? `${(row.operating_margin * 100).toFixed(1)}%`
+                          : "—"}
+                      </td>
+                      <td className="mono">
+                        {row.net_margin != null ? `${(row.net_margin * 100).toFixed(1)}%` : "—"}
+                      </td>
+                      <td className="mono">
+                        {row.free_cash_flow != null
+                          ? `$${(row.free_cash_flow / 1e9).toFixed(2)}B`
+                          : "—"}
+                      </td>
+                      <td className="mono">
+                        {row.diluted_eps != null ? `$${row.diluted_eps.toFixed(2)}` : "—"}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div className="card">
+            <h3 style={{ marginTop: 0 }}>
+              XBRL Restatement Audit — {ticker} ({restatements.length} revisions detected)
+            </h3>
+            {restatements.length === 0 ? (
+              <p style={{ fontSize: 13, color: "var(--muted)" }}>
+                No numeric restatements exceeding 0.1% were detected across recorded XBRL accessions
+                for {ticker}.
+              </p>
+            ) : (
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>XBRL Tag</th>
+                      <th>Period End</th>
+                      <th>Original</th>
+                      <th>Restated</th>
+                      <th>Delta</th>
+                      <th>Filed Timeline</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {restatements.slice(0, 10).map((r, idx) => (
+                      <tr key={idx}>
+                        <td className="mono">{r.tag}</td>
+                        <td className="mono">{r.end_date}</td>
+                        <td className="mono">{r.original_value.toLocaleString()}</td>
+                        <td className="mono">{r.restated_value.toLocaleString()}</td>
+                        <td className={`mono ${r.abs_delta >= 0 ? "pos" : "neg"}`}>
+                          {r.pct_delta != null ? `${(r.pct_delta * 100).toFixed(2)}%` : r.abs_delta}
+                        </td>
+                        <td className="mono">
+                          {r.original_filed} → {r.restated_filed}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+
+      {activeTab === "diff" && (
+        <section className="panel">
+          <div className="split-2">
+            <div className="card">
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  flexWrap: "wrap",
+                  gap: 8,
+                  marginBottom: 12,
+                }}
+              >
+                <h3 style={{ margin: 0 }}>Risk Factors Narrative Drift ({ticker})</h3>
+                {narrativeDiff && (
+                  <span className="pill amber">
+                    Drift {(narrativeDiff.drift_score * 100).toFixed(1)}% ·{" "}
+                    {narrativeDiff.baseline_period} → {narrativeDiff.current_period}
+                  </span>
+                )}
+              </div>
+              {!narrativeDiff ? (
+                <p style={{ fontSize: 13, color: "var(--muted)" }}>
+                  At least two filings with matching Item 1A Risk Factors chunks are needed to diff{" "}
+                  {ticker}. Try AAPL, MSFT, NVDA, AMZN, GOOGL, or META.
+                </p>
+              ) : (
+                <>
+                  <h4 style={{ color: "var(--green)", marginBottom: 8 }}>
+                    + Newly Added Disclosures ({narrativeDiff.added_sentences.length})
+                  </h4>
+                  {narrativeDiff.added_sentences.slice(0, 4).map((s, idx) => (
+                    <div
+                      key={`add-${idx}`}
+                      className="chunk-card"
+                      style={{ borderColor: "rgba(52, 211, 153, 0.4)" }}
+                    >
+                      <p className="chunk-text">{s}</p>
+                    </div>
+                  ))}
+                  <h4 style={{ color: "var(--red)", marginBottom: 8 }}>
+                    − Removed / Prior-Period Disclosures ({narrativeDiff.removed_sentences.length})
+                  </h4>
+                  {narrativeDiff.removed_sentences.slice(0, 4).map((s, idx) => (
+                    <div
+                      key={`rem-${idx}`}
+                      className="chunk-card"
+                      style={{ borderColor: "rgba(248, 113, 113, 0.4)" }}
+                    >
+                      <p className="chunk-text">{s}</p>
+                    </div>
+                  ))}
+                </>
+              )}
+            </div>
+
+            <div className="card">
+              <h3 style={{ marginTop: 0 }}>
+                SEC 8-K Corporate Events Timeline ({ticker} · {corpEvents.length})
+              </h3>
+              {corpEvents.length === 0 ? (
+                <p style={{ fontSize: 13, color: "var(--muted)" }}>
+                  No 8-K events available within the active as_of cutoff.
+                </p>
+              ) : (
+                corpEvents.map((ev) => (
+                  <div key={ev.accession} className="chunk-card">
+                    <div className="chunk-meta">
+                      <span style={{ color: "var(--accent)" }}>
+                        {ev.form} · filed {ev.filed_date}
+                      </span>
+                      <a href={ev.source_url} target="_blank" rel="noreferrer">
+                        SEC Filing ↗
+                      </a>
+                    </div>
+                    <div className="btn-row" style={{ marginBottom: 6 }}>
+                      {ev.items.map((code) => (
+                        <span
+                          key={code}
+                          className={`pill ${code === "2.02" ? "green" : code === "5.02" ? "amber" : ""}`}
+                        >
+                          Item {code}
+                        </span>
+                      ))}
+                    </div>
+                    <p className="chunk-text" style={{ fontSize: 12, color: "var(--muted)" }}>
+                      {ev.item_descriptions.join(" · ") || ev.accession}
+                    </p>
+                  </div>
+                ))
+              )}
             </div>
           </div>
         </section>

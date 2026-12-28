@@ -159,3 +159,57 @@ export interface EvalSummaryResponse {
 }
 
 export type BackendMode = "postgres" | "snapshot" | "static-preview";
+
+export interface CorporateEvent {
+  ticker: string;
+  cik: string;
+  form: string;
+  accession: string;
+  filed_date: string;
+  report_date: string | null;
+  items: string[];
+  item_descriptions: string[];
+  primary_document: string;
+  source_url: string;
+}
+
+export interface RestatementFinding {
+  ticker: string;
+  tag: string;
+  unit: string;
+  start_date: string | null;
+  end_date: string;
+  original_value: number;
+  restated_value: number;
+  abs_delta: number;
+  pct_delta: number | null;
+  original_filed: string;
+  restated_filed: string;
+  original_accession: string;
+  restated_accession: string;
+}
+
+export interface NarrativeDiff {
+  ticker: string;
+  section: string;
+  current_period: string;
+  baseline_period: string;
+  similarity_ratio: number;
+  drift_score: number;
+  added_sentences: string[];
+  removed_sentences: string[];
+  unchanged_count: number;
+}
+
+export interface ScreenerRow {
+  ticker: string;
+  cik: string;
+  sector: string | null;
+  period: string;
+  revenue: number | null;
+  revenue_yoy: number | null;
+  operating_margin: number | null;
+  net_margin: number | null;
+  free_cash_flow: number | null;
+  diluted_eps: number | null;
+}

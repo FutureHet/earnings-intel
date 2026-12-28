@@ -79,6 +79,11 @@ make serve     # Starts FastAPI on http://localhost:8000 (OpenAPI docs at /docs)
 - `POST /v1/reports` — Structured JSON report (`headline`, `drivers`, `risks`, `caveats`) plus `validation` findings, per-stage `timings_ms`, and token/cost accounting.
 - `POST /v1/validate` — Live deterministic numeric, citation, and non-advisory validator sandbox.
 - `GET /v1/eval/summary` — Live baseline, 4-way ablation table, and 115-item golden breakdown.
+- `GET /v1/events?ticker=AAPL` — Point-in-time SEC `8-K` corporate events (Item 2.02 Earnings Releases, Item 5.02 Leadership Changes, Reg FD).
+- `GET /v1/diff?ticker=AAPL&section=item_1a_risk_factors` — Deterministic sentence-level narrative drift between filings.
+- `GET /v1/restatements?ticker=AAPL` — XBRL restatement audit tracking value revisions across accessions.
+- `GET /v1/screener` — Filterable multi-company financial screener across tracked SEC issuers.
+- `POST /v1/ingest` — On-demand live SEC ticker ingestion (guarded by `ALLOW_LIVE_INGEST=true`).
 
 ## Local Full-Stack Dev (Zero Docker Required)
 
