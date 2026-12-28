@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from typing import Literal
 
 from bs4 import BeautifulSoup
+from selectolax.lexbor import LexborHTMLParser, LexborNode
 
 _WHITESPACE_RE = re.compile(r"\s+")
+_BLOCK_TAGS = frozenset({"h1", "h2", "h3", "h4", "p", "div", "table"})
 
 
 @dataclass(frozen=True)
@@ -22,7 +25,55 @@ def _clean_text(raw: str) -> str:
     return _WHITESPACE_RE.sub(" ", raw.replace("\xa0", " ")).strip()
 
 
-def _table_to_markdown(table_node: object) -> str:
+def _has_table_ancestor(node: LexborNode) -> bool:
+    cur = node.parent
+    while cur is not None:
+        if (cur.tag or "").lower() == "table":
+            return True
+        cur = cur.parent
+    return False
+
+
+def _lexbor_table_to_markdown(table_node: LexborNode) -> str:
+    rows: list[str] = []
+    for tr in table_node.css("tr"):
+        cells = [_clean_text(c.text(separator=" ")) for c in tr.css("th, td")]
+        cells = [c for c in cells if c]
+        if cells:
+            rows.append(" | ".join(cells))
+    return "\n".join(rows)
+
+
+def _parse_with_lexbor(html: str) -> list[HtmlBlock]:
+    tree = LexborHTMLParser(html)
+    tree.strip_tags(["script", "style", "noscript"])
+    root = tree.body or tree.root
+    if root is None:
+        return []
+
+    blocks: list[HtmlBlock] = []
+    for node in root.traverse(include_text=False):
+        tag = (node.tag or "").lower()
+        if tag not in _BLOCK_TAGS:
+            continue
+        if tag == "div" and node.css_first("p, table, div, h1, h2, h3, h4") is not None:
+            continue
+        if tag != "table" and _has_table_ancestor(node):
+            continue
+        if tag == "table":
+            if _has_table_ancestor(node):
+                continue
+            md = _lexbor_table_to_markdown(node)
+            if len(md) >= 20:
+                blocks.append(HtmlBlock(text=md, is_table=True))
+        else:
+            txt = _clean_text(node.text(separator=" "))
+            if len(txt) >= 15:
+                blocks.append(HtmlBlock(text=txt, is_table=False))
+    return blocks
+
+
+def _bs4_table_to_markdown(table_node: object) -> str:
     rows: list[str] = []
     find_all = getattr(table_node, "find_all", None)
     if find_all is None:
@@ -35,8 +86,7 @@ def _table_to_markdown(table_node: object) -> str:
     return "\n".join(rows)
 
 
-def parse_html_blocks(html: str) -> list[HtmlBlock]:
-    """Extract ordered prose blocks and table blocks from raw SEC filing HTML."""
+def _parse_with_bs4(html: str) -> list[HtmlBlock]:
     soup = BeautifulSoup(html, "html.parser")
     for noisy in soup(["script", "style", "noscript"]):
         noisy.decompose()
@@ -44,13 +94,12 @@ def parse_html_blocks(html: str) -> list[HtmlBlock]:
     blocks: list[HtmlBlock] = []
     root = soup.body or soup
     for el in root.find_all(["h1", "h2", "h3", "h4", "p", "div", "table"], recursive=True):
-        # Skip nested divs that only wrap other block elements
         if el.name == "div" and el.find(["p", "table", "div", "h1", "h2", "h3", "h4"]):
             continue
         if el.find_parent("table") is not None:
             continue
         if el.name == "table":
-            md = _table_to_markdown(el)
+            md = _bs4_table_to_markdown(el)
             if len(md) >= 20:
                 blocks.append(HtmlBlock(text=md, is_table=True))
         else:
@@ -58,3 +107,23 @@ def parse_html_blocks(html: str) -> list[HtmlBlock]:
             if len(txt) >= 15:
                 blocks.append(HtmlBlock(text=txt, is_table=False))
     return blocks
+
+
+def parse_html_blocks(
+    html: str,
+    *,
+    backend: Literal["lexbor", "bs4"] = "lexbor",
+) -> list[HtmlBlock]:
+    """Extract ordered prose blocks and table blocks from raw SEC filing HTML.
+
+    Uses ``selectolax.lexbor`` by default for high-throughput C-level HTML5 parsing
+    on multi-megabyte 10-K documents, with ``BeautifulSoup`` available as fallback.
+    """
+    if not html or not html.strip():
+        return []
+    if backend == "bs4":
+        return _parse_with_bs4(html)
+    try:
+        return _parse_with_lexbor(html)
+    except Exception:
+        return _parse_with_bs4(html)
