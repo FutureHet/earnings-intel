@@ -15,7 +15,13 @@ from earnings_intel.analysis.valuation import compute_valuation
 from earnings_intel.api.app import create_app
 from earnings_intel.db.session import get_session
 from earnings_intel.sources.insiders import parse_form4_from_submissions
-from earnings_intel.sources.market import PriceBar, StooqMarketAdapter, parse_stooq_csv
+from earnings_intel.sources.market import (
+    PriceBar,
+    StooqMarketAdapter,
+    YahooChartMarketAdapter,
+    parse_stooq_csv,
+    parse_yahoo_chart_json,
+)
 from earnings_intel.xbrl.metrics import MetricValue, PeriodMetrics
 
 
@@ -91,6 +97,53 @@ def test_stooq_parser_adapter_and_valuation_multiples(tmp_path: Path) -> None:
     assert val.ev_to_revenue == 6.0
     assert val.filing_reaction["t0_close"] == 230.0
     assert val.filing_reaction["t1_ret"] == round((235.0 - 230.0) / 230.0, 4)
+
+
+def test_yahoo_chart_parser_and_cached_adapter(tmp_path: Path) -> None:
+    payload: dict[str, Any] = {
+        "chart": {
+            "result": [
+                {
+                    "timestamp": [1793577600, 1793664000, 1793750400],
+                    "indicators": {
+                        "quote": [
+                            {
+                                "open": [220.0, 224.0, None],
+                                "high": [225.0, 229.0, None],
+                                "low": [219.0, 223.0, None],
+                                "close": [224.5, 228.0, None],
+                                "volume": [1000, 1500, None],
+                            }
+                        ]
+                    },
+                }
+            ]
+        }
+    }
+    bars = parse_yahoo_chart_json(payload)
+    assert len(bars) == 2
+    assert bars[0].close == 224.5
+    assert bars[1].close == 228.0
+    assert parse_yahoo_chart_json({"chart": {"result": []}}) == []
+
+    # Respect as_of cutoff
+    cutoff_bars = parse_yahoo_chart_json(payload, as_of=bars[0].trade_date)
+    assert len(cutoff_bars) == 1
+
+    class _FakeYahooTransport:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def get(self, url: str, headers: dict[str, str], timeout: float) -> httpx.Response:
+            self.calls += 1
+            return httpx.Response(200, json=payload, request=httpx.Request("GET", url))
+
+    tr = _FakeYahooTransport()
+    adapter = YahooChartMarketAdapter(cache_dir=tmp_path, max_rps=100.0, transport=tr)
+    first = adapter.fetch_daily_bars("AAPL")
+    second = adapter.fetch_daily_bars("AAPL")
+    assert len(first) == 2 and len(second) == 2
+    assert tr.calls == 1
 
 
 def test_parse_form4_insiders_with_as_of() -> None:
